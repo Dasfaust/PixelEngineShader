@@ -1,12 +1,8 @@
 #ifndef TOON_OUTLINES_INCLUDED
 #define TOON_OUTLINES_INCLUDED
 
-TEXTURE2D_X_FLOAT(_CameraDepthTexture);
-SAMPLER(sampler_CameraDepthTexture);
-float4 _CameraDepthTexture_TexelSize;
-TEXTURE2D_X_FLOAT(_CameraNormalsTexture);
-SAMPLER(sampler_CameraNormalsTexture);
-float4 _CameraNormalsTexture_TexelSize;
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareNormalsTexture.hlsl"
 
 // https://forum.unity.com/threads/getting-scene-depth-z-buffer-of-the-orthographic-camera.601825/#post-4966334
 float CorrectDepth(float rawDepth)
@@ -16,16 +12,47 @@ float CorrectDepth(float rawDepth)
     return lerp(persp, ortho, unity_OrthoParams.w);
 }
 
-float SampleSceneDepth(float2 screenUv)
+float LoadOutlineDepth(int2 pixelCoord)
 {
-    float rawDepth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, sampler_CameraDepthTexture, UnityStereoTransformScreenSpaceTex(screenUv)).r;
+    float rawDepth = LoadSceneDepth(uint2(pixelCoord));
     return CorrectDepth(rawDepth);
 }
 
-float3 SampleSceneNormal(float2 screenUv)
+bool TryLoadOutlineNormal(int2 pixelCoord, out float3 viewNormal)
 {
-    float4 sample = SAMPLE_TEXTURE2D_X(_CameraNormalsTexture, sampler_CameraNormalsTexture, UnityStereoTransformScreenSpaceTex(screenUv));
-    return normalize(mul((float3x3)UNITY_MATRIX_V, sample.xyz));
+    float3 rawNormal = LoadSceneNormals(uint2(pixelCoord));
+    float lenSq = dot(rawNormal, rawNormal);
+    if (lenSq <= 1e-4f)
+    {
+        viewNormal = float3(0.0f, 0.0f, 1.0f);
+        return false;
+    }
+
+    viewNormal = normalize(mul((float3x3)UNITY_MATRIX_V, rawNormal * rsqrt(lenSq)));
+    return true;
+}
+
+// Strictly antisymmetric edge-side selector so one side of each crease receives a 1-pixel
+// outline without blind spots perpendicular to normalEdgeBias.
+bool IsOutlineSide(float3 diff, float3 bias)
+{
+    float d0 = dot(diff, bias);
+    if (abs(d0) > 1e-3f)
+    {
+        return d0 > 0.0f;
+    }
+
+    if (abs(diff.y) > 1e-3f)
+    {
+        return diff.y > 0.0f;
+    }
+
+    if (abs(diff.z) > 1e-3f)
+    {
+        return diff.z > 0.0f;
+    }
+
+    return diff.x > 0.0f;
 }
 
 // Threshold entry ramp: a measure past its threshold ramps in across [T, T * OUTLINE_RAMP_SPAN].
@@ -34,16 +61,14 @@ float3 SampleSceneNormal(float2 screenUv)
 #define OUTLINE_RAMP_SPAN 1.25f
 
 // https://github.com/KodyJKing/hello-threejs
-float4 BlendOutlines(float4 diffuseColor, float4 outerColor, float4 innerColor, float2 screenUv, float thickness, float depthThreshold, float normalThreshold, float3 normalEdgeBias)
+float4 BlendOutlines(float4 diffuseColor, float4 outerColor, float4 innerColor, float2 positionSS, float thickness, float depthThreshold, float normalThreshold, float3 normalEdgeBias)
 {
-    // Whole texels: the neighbor reads land on texel centers of the point-sampled depth and
-    // normals textures, so each sample is a stored texel value. A fractional size lands the
-    // reads between texels, and the point filter snaps them to the nearest one.
-    float outlineSize = floor(thickness + 0.5f);
+    int2 maxCoord = max(int2(_ScreenSize.xy) - 1, int2(0, 0));
+    int2 pixelCoord = clamp(int2(positionSS), int2(0, 0), maxCoord);
 
-    float fragDepth = SampleSceneDepth(screenUv);
-    
-    float3 fragNormal = SampleSceneNormal(screenUv);
+    // Whole texels: neighbor reads load integer texel coordinates directly from the depth and
+    // normals textures so camera pans stay locked to exact pixels with no filtering drift.
+    float outlineSize = floor(thickness + 0.5f);
 
     #if defined(_OUTLINES_PERSPECTIVE)
         // Adjust outline size to be smaller as the camera gets further away.
@@ -53,55 +78,88 @@ float4 BlendOutlines(float4 diffuseColor, float4 outerColor, float4 innerColor, 
         // RenderParams submission carries is Unity's own value for the whole submission, not one instance's origin.
         float4 objectOriginWS = mul(UNITY_MATRIX_M, float4(0.0f, 0.0f, 0.0f, 1.0f));
         float distanceWS = distance(_WorldSpaceCameraPos, objectOriginWS.xyz);
-        float distancePercentage = Remap(distanceWS, float2(0, _PerspectiveOutlineMaxDistance), float2(1.0f, 0));
+        float distancePercentage = saturate(Remap(distanceWS, float2(0, _PerspectiveOutlineMaxDistance), float2(1.0f, 0)));
         outlineSize = floor(outlineSize * distancePercentage + 0.5f);
     #endif
 
-    float2 uvCoords[4];
-    uvCoords[0] = screenUv + (float2(1.0f, 0.0f) * _CameraDepthTexture_TexelSize.xy * outlineSize);
-    uvCoords[1] = screenUv + (float2(-1.0f, 0.0f) * _CameraDepthTexture_TexelSize.xy * outlineSize);
-    uvCoords[2] = screenUv + (float2(0.0f, 1.0f) * _CameraDepthTexture_TexelSize.xy * outlineSize);
-    uvCoords[3] = screenUv + (float2(0.0f, -1.0f) * _CameraDepthTexture_TexelSize.xy * outlineSize);
+    int outlineStep = max((int)outlineSize, 0);
+    if (outlineStep == 0)
+    {
+        #if defined(_DEBUG_OUTLINES) || defined(_OUTLINES_LIGHTING_EMISSIVE) || defined(_OUTLINES_LIGHTING_UNLIT)
+            return float4(0.0f, 0.0f, 0.0f, 0.0f);
+        #else
+            return diffuseColor;
+        #endif
+    }
+
+    float fragDepth = LoadOutlineDepth(pixelCoord);
+    float3 fragNormal;
+    bool hasCenterNormal = TryLoadOutlineNormal(pixelCoord, fragNormal);
+
+    int2 offsets[4] =
+    {
+        int2( outlineStep, 0),
+        int2(-outlineStep, 0),
+        int2(0,  outlineStep),
+        int2(0, -outlineStep)
+    };
 
     float depthDifference = 0.0f;
-    float dotSum = 0.0f;
+    float maxNormalDiff = 0.0f;
     [unroll] for (int i = 0; i < 4; i++)
     {
-        depthDifference += SampleSceneDepth(uvCoords[i]) - fragDepth;
-        float3 normalDifference = SampleSceneNormal(uvCoords[i]) - fragNormal;
-        // The magnitude keeps the window symmetric: a normal slope crossing the fragment in
-        // one direction counts the same as the slope crossing it in the other.
-        float normalBiasDifference = abs(dot(normalDifference, normalEdgeBias));
-        float normalIndicator = smoothstep(0.01, 0.1, normalBiasDifference);
-        dotSum += dot(normalDifference, normalDifference) * normalIndicator;
+        int2 sampleCoord = clamp(pixelCoord + offsets[i], int2(0, 0), maxCoord);
+        depthDifference += LoadOutlineDepth(sampleCoord) - fragDepth;
+
+        float3 neighborNormal;
+        if (hasCenterNormal && TryLoadOutlineNormal(sampleCoord, neighborNormal))
+        {
+            float3 normalDelta = neighborNormal - fragNormal;
+            if (IsOutlineSide(normalDelta, normalEdgeBias))
+            {
+                maxNormalDiff = max(maxNormalDiff, length(normalDelta * normalEdgeBias));
+            }
+        }
     }
 
     // The symmetric pairs cancel on a planar slope, so the surviving depth sum marks a depth
     // discontinuity, positive on the low side of the step.
     depthDifference = smoothstep(depthThreshold, depthThreshold * OUTLINE_RAMP_SPAN, depthDifference);
-    float normalDifference = smoothstep(normalThreshold, normalThreshold * OUTLINE_RAMP_SPAN, sqrt(dotSum));
+    float normalDifference = smoothstep(normalThreshold, normalThreshold * OUTLINE_RAMP_SPAN, maxNormalDiff);
     // The outer mask gates the inner mask: at a depth discontinuity the inner outline yields
     // to the outer, and the gate blends across the ramp band.
     normalDifference = (1.0f - depthDifference) * normalDifference;
     
-    float4 outlineColor = (outerColor * depthDifference) + (innerColor * normalDifference);
+    float outlineMask = saturate(depthDifference + normalDifference);
 
     #if defined(_DEBUG_OUTLINES)
-        return outlineColor;
+        float maskSum = max(depthDifference + normalDifference, 1e-5f);
+        float4 debugColor = (outerColor * depthDifference + innerColor * normalDifference) / maskSum;
+        return debugColor * outlineMask;
     #endif
 
     float diffuseModifier = 1.0f;
     #if defined(_OUTLINES_LIGHTING_EMISSIVE) || defined(_OUTLINES_LIGHTING_UNLIT)
-        diffuseModifier = depthDifference + normalDifference;
+        diffuseModifier = outlineMask;
     #endif
 
+    float4 result = diffuseColor * diffuseModifier;
+
+    // Inner geometry creases use the selected blend mode (SoftLight by default) for a soft crease.
+    float innerOpacity = normalDifference * innerColor.a;
     #if defined(_OUTLINES_BLENDING_OVERLAY)
-        return BlendOverlay(diffuseColor * diffuseModifier, outlineColor, (depthDifference + normalDifference) * outlineColor.a);
+        result = BlendOverlay(result, innerColor, innerOpacity);
     #elif defined(_OUTLINES_BLENDING_OVERWRITE)
-        return BlendOverwrite(diffuseColor * diffuseModifier, outlineColor, (depthDifference + normalDifference) * outlineColor.a);
+        result = BlendOverwrite(result, innerColor, innerOpacity);
     #else
-        return BlendSoftLight(diffuseColor * diffuseModifier, outlineColor, (depthDifference + normalDifference) * outlineColor.a);
+        result = BlendSoftLight(result, innerColor, innerOpacity);
     #endif
+
+    // Outer depth silhouettes blend directly so edge outlines stay crisp across bright and dark faces.
+    float outerOpacity = depthDifference * outerColor.a;
+    result = BlendOverwrite(result, outerColor, outerOpacity);
+
+    return result;
 }
 
 #endif

@@ -112,18 +112,20 @@ float4 Fragment(Interpolators input
 
     lightingInput.screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
     #if defined(_DEBUG_DEPTH)
-        return SampleSceneDepth(lightingInput.screenUV, input.positionWS);
+        return float4((LoadOutlineDepth(int2(input.positionCS.xy)) / _ProjectionParams.z).xxx, 1.0f);
     #endif
 
     #if defined(_DEBUG_NORMALS)
-        return float4(SampleSceneNormal(lightingInput.screenUV), 1);
+        float3 debugNormal;
+        TryLoadOutlineNormal(int2(input.positionCS.xy), debugNormal);
+        return float4(debugNormal, 1.0f);
     #endif
 
     #if defined(_OUTLINES_ENABLED)
         #if defined(_OUTLINES_LIGHTING_EMISSIVE) || defined(_OUTLINES_LIGHTING_UNLIT)
-            float4 outlineColor = BlendOutlines(diffuseColor, _OuterOutlineColor, _InnerOutlineColor, lightingInput.screenUV, _OutlineSize, _OuterOutlineThreshold, _InnerOutlineThreshold, _InnerOutlineBias.xyz);
+            float4 outlineColor = BlendOutlines(diffuseColor, _OuterOutlineColor, _InnerOutlineColor, input.positionCS.xy, _OutlineSize, _OuterOutlineThreshold, _InnerOutlineThreshold, _InnerOutlineBias.xyz);
         #else
-            diffuseColor = BlendOutlines(diffuseColor, _OuterOutlineColor, _InnerOutlineColor, lightingInput.screenUV, _OutlineSize, _OuterOutlineThreshold, _InnerOutlineThreshold, _InnerOutlineBias.xyz);
+            diffuseColor = BlendOutlines(diffuseColor, _OuterOutlineColor, _InnerOutlineColor, input.positionCS.xy, _OutlineSize, _OuterOutlineThreshold, _InnerOutlineThreshold, _InnerOutlineBias.xyz);
         #endif
 
         #if defined(_DEBUG_OUTLINES) && !(defined(_OUTLINES_LIGHTING_EMISSIVE) || defined(_OUTLINES_LIGHTING_UNLIT))
@@ -160,13 +162,10 @@ float4 Fragment(Interpolators input
     #endif
     lightingInput.smoothness = smoothnessSample * _SmoothnessStrength;
     lightingInput.metallic = maskMap[_MetallicMaskChannel] * _MetallicStrength;
-    lightingInput.ambientOcclusion = maskMap[_AOMaskChannel] * _AOStrength;
+    lightingInput.ambientOcclusion = lerp(1.0f, maskMap[_AOMaskChannel], _AOStrength);
 
     LightingResult result = CalculateLighting(lightingInput);
     float4 litColor = float4(result.mixedColor, diffuseColor.a);
-    #if defined(_LIGHTING_MODEL_BLINNPHONG)
-        litColor *= diffuseColor;
-    #endif
 
     float4 emissionSample = SampleEmissionColor(uv);
     float4 emissedColor = max(litColor, ((_EmissionColor * emissionSample) * _EmissionStrength));

@@ -100,8 +100,11 @@ CBUFFER_END
 
 float3 RGBToXYZ(float3 rgb)
 {
-    rgb = pow(rgb, 2.2);
-    
+    rgb = max(rgb, 0.0f);
+    #if defined(UNITY_COLORSPACE_GAMMA)
+        rgb = pow(rgb, 2.2);
+    #endif
+
     float3x3 mat = float3x3(
         0.4124564, 0.3575761, 0.1804375,
         0.2126729, 0.7151522, 0.0721750,
@@ -161,13 +164,33 @@ float2 AdjustUVParallaxMapping(float2 atlasUv, float4 tangentWS, float3 normalWS
     return uv;
 }
 
+float MinificationFactor(float2 atlasUv, float4 texelSize)
+{
+    float2 du = ddx(atlasUv) * texelSize.zw;
+    float2 dv = ddy(atlasUv) * texelSize.zw;
+    return max(length(du), length(dv));
+}
+
 // https://www.youtube.com/watch?v=d6tp43wZqps
 float2 UpscaleUVs(float2 atlasUv, float4 texelSize)
 {
-    float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1);
-    float2 tx = atlasUv * texelSize.zw - 0.5 * boxSize;
-    float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
-    return (floor(tx) + 0.5 + txOffset) * texelSize.xy;
+    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+        float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1);
+        float2 tx = atlasUv * texelSize.zw - 0.5 * boxSize;
+        float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
+        return (floor(tx) + 0.5 + txOffset) * texelSize.xy;
+    #else
+        float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1);
+        float2 tx = atlasUv * texelSize.zw - 0.5 * boxSize;
+        float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
+        float2 upscaled = (floor(tx) + 0.5 + txOffset) * texelSize.xy;
+
+        // UpscaleUVs snaps toward mip-0 texel centers, which warps UVs once minification exceeds
+        // angled 1:1 texel rates (~1.5 texels/px). Keep UpscaleUVs crisp at native PPU and blend to
+        // native UVs from 1.6 to 2.2 texels/px so hardware mipmaps filter cleanly when zoomed out.
+        float minifyBlend = smoothstep(1.6f, 2.2f, MinificationFactor(atlasUv, texelSize));
+        return lerp(upscaled, atlasUv, minifyBlend);
+    #endif
 }
 
 // Secondary color. The albedo sheet is authored grayscale, so its luminance carries the shading
@@ -178,7 +201,7 @@ float2 UpscaleUVs(float2 atlasUv, float4 texelSize)
 // and the surface draws black.
 float4 SampleSecondaryColor(float2 atlasUv)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
         return SAMPLE_TEXTURE2D_GRAD(_SecondaryMap, sampler_SecondaryMap, UpscaleUVs(atlasUv, _SecondaryMap_TexelSize), ddx(atlasUv), ddy(atlasUv));
     #endif
 
@@ -189,7 +212,7 @@ float4 SampleDiffuseColor(float2 atlasUv)
 {
     #if defined(_SECONDARY_COLOR_MAP)
         float4 baseColor;
-        #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+        #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
             baseColor = SAMPLE_TEXTURE2D_GRAD(_DiffuseMap, sampler_DiffuseMap, UpscaleUVs(atlasUv, _DiffuseMap_TexelSize), ddx(atlasUv), ddy(atlasUv)) * _DiffuseColor;
         #else
             baseColor = SAMPLE_TEXTURE2D_LOD(_DiffuseMap, sampler_DiffuseMap, atlasUv, 0) * _DiffuseColor;
@@ -199,7 +222,7 @@ float4 SampleDiffuseColor(float2 atlasUv)
         return float4(lerp(baseColor.rgb, secondary.rgb, saturate(secondary.a)), baseColor.a);
     #endif
 
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
         return SAMPLE_TEXTURE2D_GRAD(_DiffuseMap, sampler_DiffuseMap, UpscaleUVs(atlasUv, _DiffuseMap_TexelSize), ddx(atlasUv), ddy(atlasUv)) * _DiffuseColor;
     #endif
 
@@ -208,16 +231,16 @@ float4 SampleDiffuseColor(float2 atlasUv)
 
 float4 SampleEmissionColor(float2 atlasUv)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
         return SAMPLE_TEXTURE2D_GRAD(_EmissionMap, sampler_EmissionMap, UpscaleUVs(atlasUv, _EmissionMap_TexelSize), ddx(atlasUv), ddy(atlasUv));
     #endif
 
-    return SAMPLE_TEXTURE2D_LOD(_EmissionMap, sampler_EmissionMap, atlasUv, 0) * _EmissionColor;
+    return SAMPLE_TEXTURE2D_LOD(_EmissionMap, sampler_EmissionMap, atlasUv, 0);
 }
 
 float4 SampleMaskMap(float2 atlasUv)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
         return SAMPLE_TEXTURE2D_GRAD(_MaskMap, sampler_MaskMap, UpscaleUVs(atlasUv, _MaskMap_TexelSize), ddx(atlasUv), ddy(atlasUv));
     #endif
 
@@ -247,16 +270,25 @@ float3 GenerateNormalFromHeightMap(float2 atlasUv)
     return normalize(normalTS);
 }
 
+float MinificationNormalStrength(float2 atlasUv, float4 texelSize)
+{
+    // Keep full normal detail at 128 PPU (up to ~1.7 texels/px on angled faces), then damp
+    // micro-normals at 64-32 PPU so 1-texel louvers and seams stay calm under quantized lighting.
+    float minify = MinificationFactor(atlasUv, texelSize);
+    return _NormalStrength * lerp(1.0f, 0.2f, smoothstep(1.75f, 4.5f, minify));
+}
+
 float3 SampleNormalMap(float2 atlasUv)
 {
     #if defined(_HEIGHT_TO_NORMALS)
         return GenerateNormalFromHeightMap(atlasUv);
     #else
+        float normalStrength = MinificationNormalStrength(atlasUv, _NormalMap_TexelSize);
         #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
-            return UnpackNormalScale(SAMPLE_TEXTURE2D_GRAD(_NormalMap, sampler_NormalMap, UpscaleUVs(atlasUv, _NormalMap_TexelSize), ddx(atlasUv), ddy(atlasUv)), _NormalStrength);
+            return UnpackNormalScale(SAMPLE_TEXTURE2D_GRAD(_NormalMap, sampler_NormalMap, UpscaleUVs(atlasUv, _NormalMap_TexelSize), ddx(atlasUv), ddy(atlasUv)), normalStrength);
         #endif
 
-        return UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, atlasUv), _NormalStrength);
+        return UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, atlasUv), normalStrength);
     #endif
 }
 
@@ -280,12 +312,14 @@ float AverageFloat3(float3 value)
 
 float Posterize(float value, float steps)
 {
-    return floor(value / (1 / steps)) * (1 / steps);
+    float safeSteps = max(steps, 1.0f);
+    return floor(value * safeSteps) / safeSteps;
 }
 
 float3 Posterize(float3 value, float steps)
 {
-    return floor(value / (1 / steps)) * (1 / steps);
+    float safeSteps = max(steps, 1.0f);
+    return floor(value * safeSteps) / safeSteps;
 }
 
 float Remap(float value, float2 inputRange, float2 outputRange)
@@ -301,7 +335,7 @@ float3 Remap(float3 value, float2 inputRange, float2 outputRange)
 float Quantize(float value, float track, float amount)
 {
     #if defined(_QUANTIZATION_TYPE_RAMP)
-        return SampleRampMap(float2(value, track)) * value;
+        return SampleRampMap(float2(saturate(value), track)) * value;
     #endif
 
     return Posterize(value, amount);
@@ -319,7 +353,7 @@ float3 Quantize(float3 value, float track, float amount)
 float QuantizeAndRemap(float value, float track, float amount, float minValue)
 {
     #if defined(_QUANTIZATION_TYPE_RAMP)
-        float quantized = SampleRampMap(float2(value, track)) * value;
+        float quantized = SampleRampMap(float2(saturate(value), track)) * value;
     #else
         float quantized = Posterize(value, amount);
     #endif
@@ -377,20 +411,44 @@ float3 HSVToRGB(float3 color)
 
 float4 BlendSoftLight(float4 baseColor, float4 blendColor, float opacity)
 {
-    float4 result1 = 2.0 * baseColor * blendColor + baseColor * baseColor * (1.0 - 2.0 * blendColor);
-    float4 result2 = sqrt(baseColor) * (2.0 * blendColor - 1.0) + 2.0 * baseColor * (1.0 - blendColor);
-    float4 zeroOrOne = step(0.5, blendColor);
-    float4 blended = result2 * zeroOrOne + (1 - zeroOrOne) * result1;
-    return lerp(baseColor, blended, opacity);
+    float3 baseRgb = saturate(baseColor.rgb);
+    float3 blendRgb = saturate(blendColor.rgb);
+    #if !defined(UNITY_COLORSPACE_GAMMA)
+        baseRgb = LinearToSRGB(baseRgb);
+        blendRgb = LinearToSRGB(blendRgb);
+    #endif
+
+    float3 result1 = 2.0 * baseRgb * blendRgb + baseRgb * baseRgb * (1.0 - 2.0 * blendRgb);
+    float3 result2 = sqrt(baseRgb) * (2.0 * blendRgb - 1.0) + 2.0 * baseRgb * (1.0 - blendRgb);
+    float3 zeroOrOne = step(0.5, blendRgb);
+    float3 blended = result2 * zeroOrOne + (1.0 - zeroOrOne) * result1;
+
+    #if !defined(UNITY_COLORSPACE_GAMMA)
+        blended = SRGBToLinear(blended);
+    #endif
+
+    return float4(lerp(baseColor.rgb, blended, opacity), lerp(baseColor.a, blendColor.a, opacity));
 }
 
 float4 BlendOverlay(float4 baseColor, float4 blendColor, float opacity)
 {
-    float4 result1 = 1.0 - 2.0 * (1.0 - baseColor) * (1.0 - blendColor);
-    float4 result2 = 2.0 * baseColor * blendColor;
-    float4 zeroOrOne = step(baseColor, 0.5);
-    float4 blended = result2 * zeroOrOne + (1 - zeroOrOne) * result1;
-    return lerp(baseColor, blended, opacity);
+    float3 baseRgb = saturate(baseColor.rgb);
+    float3 blendRgb = saturate(blendColor.rgb);
+    #if !defined(UNITY_COLORSPACE_GAMMA)
+        baseRgb = LinearToSRGB(baseRgb);
+        blendRgb = LinearToSRGB(blendRgb);
+    #endif
+
+    float3 result1 = 1.0 - 2.0 * (1.0 - baseRgb) * (1.0 - blendRgb);
+    float3 result2 = 2.0 * baseRgb * blendRgb;
+    float3 zeroOrOne = step(baseRgb, 0.5);
+    float3 blended = result2 * zeroOrOne + (1.0 - zeroOrOne) * result1;
+
+    #if !defined(UNITY_COLORSPACE_GAMMA)
+        blended = SRGBToLinear(blended);
+    #endif
+
+    return float4(lerp(baseColor.rgb, blended, opacity), lerp(baseColor.a, blendColor.a, opacity));
 }
 
 float4 BlendOverwrite(float4 baseColor, float4 blendColor, float opacity)

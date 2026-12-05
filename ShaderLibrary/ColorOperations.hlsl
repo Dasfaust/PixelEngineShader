@@ -3,7 +3,10 @@
 
 float3 RGBToXYZ(float3 rgb)
 {
-    rgb = pow(rgb, 2.2);
+    rgb = max(rgb, 0.0f);
+    #if defined(UNITY_COLORSPACE_GAMMA)
+        rgb = pow(rgb, 2.2);
+    #endif
     
     float3x3 mat = float3x3(
         0.4124564, 0.3575761, 0.1804375,

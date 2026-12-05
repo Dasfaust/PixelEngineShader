@@ -57,14 +57,22 @@ Interpolators Vertex(Attributes input)
     output.positionWS = positionInputs.positionWS;
 
     #if defined(_BILLBOARDING_CYLINDRICAL)
-        VertexPositionInputs billboardedInputs = CylindricalBillboard(input.positionOS, output.positionWS);
+        float3x3 _mat = CylindricalBillboardMatrix(output.positionWS);
+        float3 newPositionOS = mul(_mat, input.positionOS);
+        VertexPositionInputs billboardedInputs = _GetVertexPositionInputs(newPositionOS);
         output.positionCS = billboardedInputs.positionCS;
         output.positionWS = billboardedInputs.positionWS;
-    #endif
 
-    VertexNormalInputs normalInputs = GetVertexNormalInputs(input.normalOS, input.tangentOS);
-    output.normalWS = normalInputs.normalWS;
-    output.tangentWS = float4(normalInputs.tangentWS, input.tangentOS.w);
+        float3 newNormalOS = mul(_mat, input.normalOS);
+        float3 newTangentOS = mul(_mat, input.tangentOS.xyz);
+        VertexNormalInputs normalInputs = GetVertexNormalInputs(newNormalOS, float4(newTangentOS, input.tangentOS.w));
+        output.normalWS = normalInputs.normalWS;
+        output.tangentWS = float4(normalInputs.tangentWS, input.tangentOS.w);
+    #else
+        VertexNormalInputs normalInputs = GetVertexNormalInputs(input.normalOS, input.tangentOS);
+        output.normalWS = normalInputs.normalWS;
+        output.tangentWS = float4(normalInputs.tangentWS, input.tangentOS.w);
+    #endif
 
     output.uv = AtlasUV(input.uv);
 
@@ -98,9 +106,9 @@ void Fragment(
         LODFadeCrossFade(input.positionCS);
     #endif
 
-    float3 normalTS = SampleNormalMap(uv);
-    float3x3 tangentToWorld = CreateTangentToWorld(normalWS, input.tangentWS.xyz, input.tangentWS.w);
-    outNormalWS = float4(NormalizeNormalPerPixel(TransformTangentToWorld(normalTS, tangentToWorld)), 0);
+    // Write geometric face normals (without normal-map perturbation) so screen-space inner
+    // outlines hug 3D mesh creases without outlining per-texel normal-map detail.
+    outNormalWS = float4(NormalizeNormalPerPixel(normalWS), 0);
 
     #ifdef _WRITE_RENDERING_LAYERS
         uint renderingLayers = GetMeshRenderingLayer();

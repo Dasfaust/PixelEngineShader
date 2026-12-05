@@ -36,18 +36,17 @@ float GetLightIntensity(float3 color)
     return max(color.r, max(color.g, color.b));
 }
 
-// Phong specular
+// Normalized Blinn-Phong specular falloff scaled by smoothness to keep small values matte.
 float PhongAttenuation(ToonLightingInput data, Light light)
 {
-    float specularDot = saturate(dot(data.normalWS, normalize(light.direction + data.viewDirectionWS)));
-    return pow(specularDot, exp2(10 * data.smoothness + 1)) * step(0.001f, data.smoothness);
+    float3 halfDir = SafeNormalize(light.direction + data.viewDirectionWS);
+    float specularDot = saturate(dot(data.normalWS, halfDir));
+    return pow(specularDot, exp2(10 * data.smoothness + 1)) * data.smoothness;
 }
 
 // Blinn diffuse and Phong specular
-void BlinnPhong(ToonLightingInput data, Light light, inout LightingResult result)
+void BlinnPhong(ToonLightingInput data, BRDFData brdfData, Light light, inout LightingResult result)
 {
-    float3 radiance = light.color * result.currentAttenuation;
-
     float diffuse = saturate(dot(data.normalWS, light.direction));
     float specular = PhongAttenuation(data, light);
 
@@ -56,8 +55,9 @@ void BlinnPhong(ToonLightingInput data, Light light, inout LightingResult result
         specular = Quantize(specular, 1, _SpecularQuantization);
     #endif
 
-    float attenuation = diffuse + specular;
-    result.mixedColor += radiance * attenuation;
+    float3 radiance = light.color * Remap(diffuse * result.currentAttenuation, float2(0, 1), float2(_MinLinearBrightness, 1));
+    float3 color = (data.albedo * diffuse) + (brdfData.specular * specular);
+    result.mixedColor += radiance * color;
 }
 
 // com.unity.render-pipelines.universal/ShaderLibrary/BRDF.hlsl#L86
@@ -76,59 +76,57 @@ void InitBRDFData(ToonLightingInput lightData, inout BRDFData data)
     data.roughness2MinusOne = data.roughness2 - half(1.0);
 }
 
-// Modified microfacet bidirectional reflectance distribution function
-// (i.e. PBR, but it is a mashup between Blinn-Phong and PBR)
-// com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl#L39
+// Cook-Torrance GGX BRDF with optional toon quantization on diffuse and specular bands.
+// com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl#L48
 void BRDF(ToonLightingInput data, BRDFData brdfData, Light light, inout LightingResult result)
 {
-    float blinnDiffuseAttenuation = saturate(dot(data.normalWS, light.direction));
-    float phongSpecularAttenuation = PhongAttenuation(data, light);
+    float diffuseTerm = saturate(dot(data.normalWS, light.direction));
+    float specularTerm = DirectBRDFSpecular(brdfData, data.normalWS, light.direction, data.viewDirectionWS);
 
     #if defined(_ENABLE_QUANTIZATION)
-        blinnDiffuseAttenuation = Quantize(blinnDiffuseAttenuation, 0, _DiffuseQuantization);
-        phongSpecularAttenuation = Quantize(phongSpecularAttenuation, 1, _SpecularQuantization);
+        diffuseTerm = Quantize(diffuseTerm, 0, _DiffuseQuantization);
+        specularTerm = Quantize(specularTerm, 1, _SpecularQuantization);
     #endif
 
-    float3 radiance = light.color * Remap(blinnDiffuseAttenuation * result.currentAttenuation, float2(0, 1), float2(_MinLinearBrightness, 1));
+    float3 radiance = light.color * Remap(diffuseTerm * result.currentAttenuation, float2(0, 1), float2(_MinLinearBrightness, 1));
 
-    float3 color = brdfData.diffuse;
-    color += brdfData.specular * phongSpecularAttenuation;
+    float3 color = brdfData.diffuse + (brdfData.specular * specularTerm);
 
     result.mixedColor += color * radiance;
 }
 
-// Modify this function so we can squish them numbers
-// com.unity.render-pipelines.universal/ShaderLibrary/GlobalIllumination.hlsl#L353
+// com.unity.render-pipelines.universal/ShaderLibrary/GlobalIllumination.hlsl#L526
 half3 GlobalIllumination(BRDFData brdfData, half3 bakedGI, half occlusion, float3 positionWS, half3 normalWS, half3 viewDirectionWS, float2 normalizedScreenSpaceUV)
 {
     half3 reflectVector = reflect(-viewDirectionWS, normalWS);
-    half NdotV = Remap(saturate(dot(normalWS, viewDirectionWS)), float2(0, 1), float2(_MinLinearBrightness, 1));
-    half fresnelTerm = Pow4(1.0 - NdotV);
-    
+    half NdotV = saturate(dot(normalWS, viewDirectionWS));
+
     #if defined(_ENABLE_GI_QUANTIZATION)
         NdotV = Quantize(NdotV, 0, _DiffuseQuantization);
     #endif
+
+    half fresnelTerm = Pow4(1.0 - NdotV);
 
     half3 indirectDiffuse = bakedGI;
     half3 indirectSpecular = GlossyEnvironmentReflection(reflectVector, positionWS, brdfData.perceptualRoughness, 1.0h, normalizedScreenSpaceUV);
 
     half3 color = EnvironmentBRDF(brdfData, indirectDiffuse, indirectSpecular, fresnelTerm);
 
-    return color * occlusion * NdotV;
+    return color * occlusion;
 }
 
-// Add additional lights without a lighting model, though Phong specular is included in this
-void AddAdditionalLight(ToonLightingInput data, Light light, inout LightingResult result)
+// Add additional lights without a diffuse term, keeping PBR specular highlights.
+void AddAdditionalLight(ToonLightingInput data, BRDFData brdfData, Light light, inout LightingResult result)
 {
     float3 radiance = light.color * result.currentAttenuation;
 
-    float specular = PhongAttenuation(data, light);
+    float specular = DirectBRDFSpecular(brdfData, data.normalWS, light.direction, data.viewDirectionWS);
 
     #if defined(_ENABLE_QUANTIZATION)
         specular = Quantize(specular, 1, _SpecularQuantization);
     #endif
 
-    result.mixedColor += radiance * specular;
+    result.mixedColor += radiance * (brdfData.specular * specular);
 }
 
 // https://github.com/Cyanilux/URP_ShaderGraphCustomLighting/blob/4262886c09bb374db39944322999289f64110980/CustomLighting.hlsl#L274
@@ -186,7 +184,7 @@ void CalculateAttenuationMainLight(Light light, inout LightingResult result)
 void HandleLight(ToonLightingInput data, BRDFData brdfData, Light light, inout LightingResult result)
 {
     #if defined(_LIGHTING_MODEL_BLINNPHONG)
-        BlinnPhong(data, light, result);
+        BlinnPhong(data, brdfData, light, result);
     #else
         BRDF(data, brdfData, light, result);
     #endif
@@ -197,7 +195,7 @@ void HandleAdditionalLight(ToonLightingInput data, BRDFData brdfData, Light addi
     CalculateAttenuationAdditionalLight(data, additionalLight, lightIndex, result);
 
     #if defined(_ADDITIONAL_LIGHTS_MODEL_NONE)
-        AddAdditionalLight(data, additionalLight, result);
+        AddAdditionalLight(data, brdfData, additionalLight, result);
     #else
         HandleLight(data, brdfData, additionalLight, result);
     #endif

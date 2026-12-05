@@ -124,9 +124,9 @@ Shader "PixelEngineSubpixelViewport"
                     half3 paletteColor = SAMPLE_TEXTURE2D(_Palette, sampler_Palette, paletteUv).rgb;
 
                     #if defined(_QUANTIZE_SPACE_CIELAB)
-                    float dist = distance(originalColor, RGBToLab(paletteColor));
+                    float dist = distance(originalColor.rgb, RGBToLab(paletteColor));
                     #else
-                    float dist = distance(originalColor, paletteColor);
+                    float dist = distance(originalColor.rgb, paletteColor);
                     #endif
 
                     if (dist < minDistance)

@@ -3,7 +3,7 @@ Shader "PixelEngineLit"
     Properties
     {
         [Header(Surface Options)]
-        [KeywordEnum(Upscaled, None)] _Texture_Sampling_Type("Texture Sampling Type", float) = 0
+        [KeywordEnum(Upscaled, Mipped, None)] _Texture_Sampling_Type("Texture Sampling Type", float) = 0
         [MainTexture][NoScaleOffset] _DiffuseMap("Diffuse Map", 2D) = "white" { }
         [MainColor] _DiffuseColor("Diffuse Base Color", color) = (1, 1, 1, 1)
         [NoScaleOffset] _SecondaryMap("Secondary Color Map", 2D) = "black" { }
@@ -51,9 +51,9 @@ Shader "PixelEngineLit"
         [KeywordEnum(Lit, Unlit, Emissive)] _Outlines_Lighting("Outlines Lighting Type", float) = 0
         _OutlineEmissionStrength("Emission Strength", Range(0, 1)) = 1
         _OutlineSize("Outline Scale", float) = 1
-        [HDR] _OuterOutlineColor("Outer Outline Color", color) = (1, 0.945098, 0.9098039, 1)
+        [HDR] _OuterOutlineColor("Outer Outline Color", color) = (0.12, 0.11, 0.15, 1)
         _OuterOutlineThreshold("Outer Outline Threshold", float) = 0.1
-        [HDR] _InnerOutlineColor("Inner Outline Color", color) = (0.4705882, 0.454902, 0.454902, 1)
+        [HDR] _InnerOutlineColor("Inner Outline Color", color) = (0.12, 0.11, 0.15, 1)
         _InnerOutlineThreshold("Inner Outline Threshold", float) = 0.2
         _InnerOutlineBias("Inner Outline Bias", vector) = (1, 1, 1, 0)
 
@@ -185,6 +185,8 @@ Shader "PixelEngineLit"
                 #pragma shader_feature_local_fragment _DOUBLE_SIDED_NORMALS
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_PARALLAX
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_TESSELLATION
+                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED
+                #pragma shader_feature_local_fragment _ _SECONDARY_COLOR_MAP
 
                 #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
 
@@ -223,7 +225,8 @@ Shader "PixelEngineLit"
                 #pragma shader_feature_local_fragment _DOUBLE_SIDED_NORMALS
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_PARALLAX
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_TESSELLATION
-                #pragma shader_feature_local_fragment _HEIGHT_TO_NORMALS
+                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED
+                #pragma shader_feature_local_fragment _ _SECONDARY_COLOR_MAP
 
                 // com.unity.render-pipelines.universal/Shaders/Lit.shader#L382
                 #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/RenderingLayers.hlsl"
