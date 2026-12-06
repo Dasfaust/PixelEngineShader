@@ -171,26 +171,125 @@ float MinificationFactor(float2 atlasUv, float4 texelSize)
     return max(length(du), length(dv));
 }
 
+float2 SnapTexelUV(float2 atlasUv, float4 texelSize, float2 boxSize)
+{
+    float2 tx = atlasUv * texelSize.zw - 0.5f * boxSize;
+    float2 txOffset = smoothstep(1.0f - boxSize, 1.0f, frac(tx));
+    return (floor(tx) + 0.5f + txOffset) * texelSize.xy;
+}
+
 // https://www.youtube.com/watch?v=d6tp43wZqps
 float2 UpscaleUVs(float2 atlasUv, float4 texelSize)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
-        float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1);
-        float2 tx = atlasUv * texelSize.zw - 0.5 * boxSize;
-        float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
-        return (floor(tx) + 0.5 + txOffset) * texelSize.xy;
-    #else
-        float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1);
-        float2 tx = atlasUv * texelSize.zw - 0.5 * boxSize;
-        float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
-        float2 upscaled = (floor(tx) + 0.5 + txOffset) * texelSize.xy;
+    float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1.0f);
+    float2 upscaled = SnapTexelUV(atlasUv, texelSize, boxSize);
 
+    #if defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
         // UpscaleUVs snaps toward mip-0 texel centers, which warps UVs once minification exceeds
         // angled 1:1 texel rates (~1.5 texels/px). Keep UpscaleUVs crisp at native PPU and blend to
         // native UVs from 1.6 to 2.2 texels/px so hardware mipmaps filter cleanly when zoomed out.
         float minifyBlend = smoothstep(1.6f, 2.2f, MinificationFactor(atlasUv, texelSize));
         return lerp(upscaled, atlasUv, minifyBlend);
+    #else
+        return upscaled;
     #endif
+}
+
+#define SUPERSAMPLE_GRID_SIZE 4
+
+float2 ClampSupersampleGradient(float2 grad, float4 texelSize)
+{
+    // Cap UV derivatives in texel space so a UV seam jump between triangles cannot scatter taps across an atlas.
+    float len = length(grad * texelSize.zw);
+    return len > 8.0f ? grad * (8.0f / len) : grad;
+}
+
+void GetSupersampleParams(float2 rawDu, float2 rawDv, float4 texelSize,
+    out float2 du, out float2 dv, out float2 subBox, out float2 uvBlend, out float2 screenBlend)
+{
+    du = ClampSupersampleGradient(rawDu, texelSize);
+    dv = ClampSupersampleGradient(rawDv, texelSize);
+    float2 texelFootprint = abs(du) + abs(dv);
+    subBox = clamp(texelFootprint * texelSize.zw / SUPERSAMPLE_GRID_SIZE, 1e-5, 1.0f);
+    // Blend each axis independently so an un-minified 1:1 axis stays texel-snapped while a foreshortened axis filters smoothly.
+    uvBlend = smoothstep(1.0f, 1.5f, texelFootprint * texelSize.zw);
+    float2 screenRates = float2(length(du * texelSize.zw), length(dv * texelSize.zw));
+    screenBlend = smoothstep(1.0f, 1.5f, screenRates);
+}
+
+void GetSupersampleTap(int x, int y, float2 screenBlend, out float2 offset, out float weight)
+{
+    offset = (float2(x, y) + 0.5f) / SUPERSAMPLE_GRID_SIZE - 0.5f;
+    // Apply Gaussian weighting only along minified screen axes so 1:1 axes keep sharp texel coverage.
+    float2 weighted = offset * screenBlend;
+    weight = exp(-2.0f * dot(weighted, weighted));
+}
+
+float4 SampleTexture2DSupersampled(TEXTURE2D_PARAM(tex, samp), float2 atlasUv, float4 texelSize)
+{
+    float2 du, dv, subBox, uvBlend, screenBlend;
+    GetSupersampleParams(ddx(atlasUv), ddy(atlasUv), texelSize, du, dv, subBox, uvBlend, screenBlend);
+
+    float4 sum = 0.0f;
+    float weightSum = 0.0f;
+    [unroll] for (int y = 0; y < SUPERSAMPLE_GRID_SIZE; y++)
+    {
+        [unroll] for (int x = 0; x < SUPERSAMPLE_GRID_SIZE; x++)
+        {
+            float2 offset;
+            float weight;
+            GetSupersampleTap(x, y, screenBlend, offset, weight);
+
+            float2 tapCenter = atlasUv + offset.x * du + offset.y * dv;
+            float2 tapUv = lerp(SnapTexelUV(tapCenter, texelSize, subBox), tapCenter, uvBlend);
+            sum += SAMPLE_TEXTURE2D_LOD(tex, samp, tapUv, 0) * weight;
+            weightSum += weight;
+        }
+    }
+
+    return sum / weightSum;
+}
+
+float4 SampleTextureFiltered(TEXTURE2D_PARAM(tex, samp), float2 atlasUv, float4 texelSize)
+{
+    #if defined(_TEXTURE_SAMPLING_TYPE_SUPERSAMPLED)
+        return SampleTexture2DSupersampled(TEXTURE2D_ARGS(tex, samp), atlasUv, texelSize);
+    #elif defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
+        return SAMPLE_TEXTURE2D_GRAD(tex, samp, UpscaleUVs(atlasUv, texelSize), ddx(atlasUv), ddy(atlasUv));
+    #else
+        return SAMPLE_TEXTURE2D_LOD(tex, samp, atlasUv, 0);
+    #endif
+}
+
+float4 SampleDiffuseAndSecondarySupersampled(float2 atlasUv)
+{
+    float2 du, dv, diffuseBox, diffuseUvBlend, screenBlend;
+    GetSupersampleParams(ddx(atlasUv), ddy(atlasUv), _DiffuseMap_TexelSize, du, dv, diffuseBox, diffuseUvBlend, screenBlend);
+    float2 texelFootprint = abs(du) + abs(dv);
+    float2 secondaryBox = clamp(texelFootprint * _SecondaryMap_TexelSize.zw / SUPERSAMPLE_GRID_SIZE, 1e-5, 1.0f);
+    float2 secondaryUvBlend = smoothstep(1.0f, 1.5f, texelFootprint * _SecondaryMap_TexelSize.zw);
+
+    float4 sum = 0.0f;
+    float weightSum = 0.0f;
+    [unroll] for (int y = 0; y < SUPERSAMPLE_GRID_SIZE; y++)
+    {
+        [unroll] for (int x = 0; x < SUPERSAMPLE_GRID_SIZE; x++)
+        {
+            float2 offset;
+            float weight;
+            GetSupersampleTap(x, y, screenBlend, offset, weight);
+
+            float2 tapCenter = atlasUv + offset.x * du + offset.y * dv;
+            float2 diffuseUv = lerp(SnapTexelUV(tapCenter, _DiffuseMap_TexelSize, diffuseBox), tapCenter, diffuseUvBlend);
+            float2 secondaryUv = lerp(SnapTexelUV(tapCenter, _SecondaryMap_TexelSize, secondaryBox), tapCenter, secondaryUvBlend);
+            float4 baseTap = SAMPLE_TEXTURE2D_LOD(_DiffuseMap, sampler_DiffuseMap, diffuseUv, 0) * _DiffuseColor;
+            float4 secondaryTap = SAMPLE_TEXTURE2D_LOD(_SecondaryMap, sampler_SecondaryMap, secondaryUv, 0);
+            sum += float4(lerp(baseTap.rgb, secondaryTap.rgb, saturate(secondaryTap.a)), baseTap.a) * weight;
+            weightSum += weight;
+        }
+    }
+
+    return sum / weightSum;
 }
 
 // Secondary color. The albedo sheet is authored grayscale, so its luminance carries the shading
@@ -201,50 +300,32 @@ float2 UpscaleUVs(float2 atlasUv, float4 texelSize)
 // and the surface draws black.
 float4 SampleSecondaryColor(float2 atlasUv)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-        return SAMPLE_TEXTURE2D_GRAD(_SecondaryMap, sampler_SecondaryMap, UpscaleUVs(atlasUv, _SecondaryMap_TexelSize), ddx(atlasUv), ddy(atlasUv));
-    #endif
-
-    return SAMPLE_TEXTURE2D_LOD(_SecondaryMap, sampler_SecondaryMap, atlasUv, 0);
+    return SampleTextureFiltered(TEXTURE2D_ARGS(_SecondaryMap, sampler_SecondaryMap), atlasUv, _SecondaryMap_TexelSize);
 }
 
 float4 SampleDiffuseColor(float2 atlasUv)
 {
     #if defined(_SECONDARY_COLOR_MAP)
-        float4 baseColor;
-        #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-            baseColor = SAMPLE_TEXTURE2D_GRAD(_DiffuseMap, sampler_DiffuseMap, UpscaleUVs(atlasUv, _DiffuseMap_TexelSize), ddx(atlasUv), ddy(atlasUv)) * _DiffuseColor;
+        #if defined(_TEXTURE_SAMPLING_TYPE_SUPERSAMPLED)
+            return SampleDiffuseAndSecondarySupersampled(atlasUv);
         #else
-            baseColor = SAMPLE_TEXTURE2D_LOD(_DiffuseMap, sampler_DiffuseMap, atlasUv, 0) * _DiffuseColor;
+            float4 baseColor = SampleTextureFiltered(TEXTURE2D_ARGS(_DiffuseMap, sampler_DiffuseMap), atlasUv, _DiffuseMap_TexelSize) * _DiffuseColor;
+            float4 secondary = SampleSecondaryColor(atlasUv);
+            return float4(lerp(baseColor.rgb, secondary.rgb, saturate(secondary.a)), baseColor.a);
         #endif
-
-        float4 secondary = SampleSecondaryColor(atlasUv);
-        return float4(lerp(baseColor.rgb, secondary.rgb, saturate(secondary.a)), baseColor.a);
     #endif
 
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-        return SAMPLE_TEXTURE2D_GRAD(_DiffuseMap, sampler_DiffuseMap, UpscaleUVs(atlasUv, _DiffuseMap_TexelSize), ddx(atlasUv), ddy(atlasUv)) * _DiffuseColor;
-    #endif
-
-    return SAMPLE_TEXTURE2D_LOD(_DiffuseMap, sampler_DiffuseMap, atlasUv, 0) * _DiffuseColor;
+    return SampleTextureFiltered(TEXTURE2D_ARGS(_DiffuseMap, sampler_DiffuseMap), atlasUv, _DiffuseMap_TexelSize) * _DiffuseColor;
 }
 
 float4 SampleEmissionColor(float2 atlasUv)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-        return SAMPLE_TEXTURE2D_GRAD(_EmissionMap, sampler_EmissionMap, UpscaleUVs(atlasUv, _EmissionMap_TexelSize), ddx(atlasUv), ddy(atlasUv));
-    #endif
-
-    return SAMPLE_TEXTURE2D_LOD(_EmissionMap, sampler_EmissionMap, atlasUv, 0);
+    return SampleTextureFiltered(TEXTURE2D_ARGS(_EmissionMap, sampler_EmissionMap), atlasUv, _EmissionMap_TexelSize);
 }
 
 float4 SampleMaskMap(float2 atlasUv)
 {
-    #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-        return SAMPLE_TEXTURE2D_GRAD(_MaskMap, sampler_MaskMap, UpscaleUVs(atlasUv, _MaskMap_TexelSize), ddx(atlasUv), ddy(atlasUv));
-    #endif
-
-    return SAMPLE_TEXTURE2D_LOD(_MaskMap, sampler_MaskMap, atlasUv, 0);
+    return SampleTextureFiltered(TEXTURE2D_ARGS(_MaskMap, sampler_MaskMap), atlasUv, _MaskMap_TexelSize);
 }
 
 float4 SampleMaskMapNoLOD(float2 atlasUv)
@@ -272,10 +353,45 @@ float3 GenerateNormalFromHeightMap(float2 atlasUv)
 
 float MinificationNormalStrength(float2 atlasUv, float4 texelSize)
 {
-    // Keep full normal detail at 128 PPU (up to ~1.7 texels/px on angled faces), then damp
-    // micro-normals at 64-32 PPU so 1-texel louvers and seams stay calm under quantized lighting.
+    // Keep full normal detail on 1:1 and upright angled faces (up to ~1.25 texels/px), then damp
+    // minified micro-normals so 1-texel grooves and seams stay calm under quantized lighting.
     float minify = MinificationFactor(atlasUv, texelSize);
-    return _NormalStrength * lerp(1.0f, 0.2f, smoothstep(1.75f, 4.5f, minify));
+    return _NormalStrength * lerp(1.0f, 0.2f, smoothstep(1.25f, 2.75f, minify));
+}
+
+float3 SampleNormalMapSupersampled(float2 atlasUv, float normalStrength)
+{
+    float2 du, dv, subBox, uvBlend, screenBlend;
+    GetSupersampleParams(ddx(atlasUv), ddy(atlasUv), _NormalMap_TexelSize, du, dv, subBox, uvBlend, screenBlend);
+
+    float3 normalSum = 0.0f;
+    float weightSum = 0.0f;
+    [unroll] for (int y = 0; y < SUPERSAMPLE_GRID_SIZE; y++)
+    {
+        [unroll] for (int x = 0; x < SUPERSAMPLE_GRID_SIZE; x++)
+        {
+            float2 offset;
+            float weight;
+            GetSupersampleTap(x, y, screenBlend, offset, weight);
+
+            float2 tapCenter = atlasUv + offset.x * du + offset.y * dv;
+            float2 tapUv = lerp(SnapTexelUV(tapCenter, _NormalMap_TexelSize, subBox), tapCenter, uvBlend);
+            float3 tapNormal = UnpackNormalScale(SAMPLE_TEXTURE2D_LOD(_NormalMap, sampler_NormalMap, tapUv, 0), normalStrength);
+            normalSum += tapNormal * weight;
+            weightSum += weight;
+        }
+    }
+
+    float3 meanNormal = normalSum / weightSum;
+    float len = length(meanNormal);
+    if (len < 1e-4f)
+    {
+        return float3(0.0f, 0.0f, 1.0f);
+    }
+
+    // Damp opposing sub-pixel normal cliffs toward the flat surface normal based on normal dispersion.
+    float3 dir = meanNormal / len;
+    return normalize(lerp(float3(0.0f, 0.0f, 1.0f), dir, saturate(len * len)));
 }
 
 float3 SampleNormalMap(float2 atlasUv)
@@ -284,8 +400,10 @@ float3 SampleNormalMap(float2 atlasUv)
         return GenerateNormalFromHeightMap(atlasUv);
     #else
         float normalStrength = MinificationNormalStrength(atlasUv, _NormalMap_TexelSize);
-        #if defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
-            return UnpackNormalScale(SAMPLE_TEXTURE2D_GRAD(_NormalMap, sampler_NormalMap, UpscaleUVs(atlasUv, _NormalMap_TexelSize), ddx(atlasUv), ddy(atlasUv)), normalStrength);
+        #if defined(_TEXTURE_SAMPLING_TYPE_SUPERSAMPLED)
+            return SampleNormalMapSupersampled(atlasUv, normalStrength);
+        #elif defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
+            return UnpackNormalScale(SampleTextureFiltered(TEXTURE2D_ARGS(_NormalMap, sampler_NormalMap), atlasUv, _NormalMap_TexelSize), normalStrength);
         #endif
 
         return UnpackNormalScale(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, atlasUv), normalStrength);

@@ -3,7 +3,7 @@ Shader "PixelEngineLit"
     Properties
     {
         [Header(Surface Options)]
-        [KeywordEnum(Upscaled, Mipped, None)] _Texture_Sampling_Type("Texture Sampling Type", float) = 0
+        [KeywordEnum(Upscaled, Mipped, Supersampled, None)] _Texture_Sampling_Type("Texture Sampling Type", float) = 0
         [MainTexture][NoScaleOffset] _DiffuseMap("Diffuse Map", 2D) = "white" { }
         [MainColor] _DiffuseColor("Diffuse Base Color", color) = (1, 1, 1, 1)
         [NoScaleOffset] _SecondaryMap("Secondary Color Map", 2D) = "black" { }
@@ -123,7 +123,7 @@ Shader "PixelEngineLit"
                 #pragma shader_feature_local_fragment _OUTLINES_BLENDING_OVERLAY _OUTLINES_BLENDING_OVERWRITE
                 #pragma shader_feature_local_fragment _ _OUTLINES_LIGHTING_UNLIT _OUTLINES_LIGHTING_EMISSIVE
                 #pragma shader_feature_local_fragment _ _DEBUG_DEPTH _DEBUG_NORMALS _DEBUG_OUTLINES
-                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED
+                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED _TEXTURE_SAMPLING_TYPE_MIPPED _TEXTURE_SAMPLING_TYPE_SUPERSAMPLED
                 #pragma shader_feature_local_fragment _ _COLOR_SPACE_CEILAB
                 #pragma shader_feature_local_fragment _ _SECONDARY_COLOR_MAP
 
@@ -185,7 +185,7 @@ Shader "PixelEngineLit"
                 #pragma shader_feature_local_fragment _DOUBLE_SIDED_NORMALS
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_PARALLAX
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_TESSELLATION
-                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED
+                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED _TEXTURE_SAMPLING_TYPE_MIPPED _TEXTURE_SAMPLING_TYPE_SUPERSAMPLED
                 #pragma shader_feature_local_fragment _ _SECONDARY_COLOR_MAP
 
                 #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
@@ -225,7 +225,7 @@ Shader "PixelEngineLit"
                 #pragma shader_feature_local_fragment _DOUBLE_SIDED_NORMALS
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_PARALLAX
                 #pragma shader_feature_local_fragment _HEIGHT_MODE_TESSELLATION
-                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED
+                #pragma shader_feature_local_fragment _ _TEXTURE_SAMPLING_TYPE_UPSCALED _TEXTURE_SAMPLING_TYPE_MIPPED _TEXTURE_SAMPLING_TYPE_SUPERSAMPLED
                 #pragma shader_feature_local_fragment _ _SECONDARY_COLOR_MAP
 
                 // com.unity.render-pipelines.universal/Shaders/Lit.shader#L382
