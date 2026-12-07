@@ -4,6 +4,7 @@ Shader "PixelEngineLit"
     {
         [Header(Surface Options)]
         [KeywordEnum(Upscaled, Mipped, Supersampled, None)] _Texture_Sampling_Type("Texture Sampling Type", float) = 0
+        _SamplingSharpness("Sampling Sharpness", Range(0, 1)) = 0.5
         [MainTexture][NoScaleOffset] _DiffuseMap("Diffuse Map", 2D) = "white" { }
         [MainColor] _DiffuseColor("Diffuse Base Color", color) = (1, 1, 1, 1)
         [NoScaleOffset] _SecondaryMap("Secondary Color Map", 2D) = "black" { }

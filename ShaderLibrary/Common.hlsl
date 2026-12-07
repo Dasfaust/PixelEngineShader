@@ -41,6 +41,7 @@ CBUFFER_START(UnityPerMaterial)
     float4 _EmissionMap_TexelSize;
     float4 _MaskMap_TexelSize;
     float4 _SecondaryMap_TexelSize;
+    float _SamplingSharpness;
     float _Cutoff;
     float4 _DiffuseColor;
     float _NormalStrength;
@@ -164,6 +165,24 @@ float2 AdjustUVParallaxMapping(float2 atlasUv, float4 tangentWS, float3 normalWS
     return uv;
 }
 
+float2 EuclideanTexelRate(float2 du, float2 dv, float4 texelSize)
+{
+    float2 duTexels = du * texelSize.zw;
+    float2 dvTexels = dv * texelSize.zw;
+    return float2(length(float2(duTexels.x, dvTexels.x)), length(float2(duTexels.y, dvTexels.y)));
+}
+
+float SamplingBoxScale()
+{
+    return exp2(-4.0f * saturate(_SamplingSharpness));
+}
+
+float2 SupersampleUvBlend(float2 texelRate)
+{
+    float s = saturate(_SamplingSharpness);
+    return smoothstep(lerp(1.05f, 1.85f, s), lerp(1.5f, 2.8f, s), texelRate);
+}
+
 float MinificationFactor(float2 atlasUv, float4 texelSize)
 {
     float2 du = ddx(atlasUv) * texelSize.zw;
@@ -181,18 +200,9 @@ float2 SnapTexelUV(float2 atlasUv, float4 texelSize, float2 boxSize)
 // https://www.youtube.com/watch?v=d6tp43wZqps
 float2 UpscaleUVs(float2 atlasUv, float4 texelSize)
 {
-    float2 boxSize = clamp(fwidth(atlasUv) * texelSize.zw, 1e-5, 1.0f);
-    float2 upscaled = SnapTexelUV(atlasUv, texelSize, boxSize);
-
-    #if defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-        // UpscaleUVs snaps toward mip-0 texel centers, which warps UVs once minification exceeds
-        // angled 1:1 texel rates (~1.5 texels/px). Keep UpscaleUVs crisp at native PPU and blend to
-        // native UVs from 1.6 to 2.2 texels/px so hardware mipmaps filter cleanly when zoomed out.
-        float minifyBlend = smoothstep(1.6f, 2.2f, MinificationFactor(atlasUv, texelSize));
-        return lerp(upscaled, atlasUv, minifyBlend);
-    #else
-        return upscaled;
-    #endif
+    float2 texelRate = EuclideanTexelRate(ddx(atlasUv), ddy(atlasUv), texelSize);
+    float2 boxSize = clamp(texelRate * SamplingBoxScale(), 1e-5, 1.0f);
+    return SnapTexelUV(atlasUv, texelSize, boxSize);
 }
 
 #define SUPERSAMPLE_GRID_SIZE 4
@@ -204,25 +214,33 @@ float2 ClampSupersampleGradient(float2 grad, float4 texelSize)
     return len > 8.0f ? grad * (8.0f / len) : grad;
 }
 
+float2 SupersampleBoxSize(float2 texelRate, float2 screenBlend)
+{
+    // Only subdivide the smoothing box along axes that spread across multiple sub-pixel taps.
+    float2 effectiveSamples = lerp(1.0f, float(SUPERSAMPLE_GRID_SIZE), screenBlend);
+    return clamp(texelRate * SamplingBoxScale() / effectiveSamples, 1e-5, 1.0f);
+}
+
 void GetSupersampleParams(float2 rawDu, float2 rawDv, float4 texelSize,
     out float2 du, out float2 dv, out float2 subBox, out float2 uvBlend, out float2 screenBlend)
 {
     du = ClampSupersampleGradient(rawDu, texelSize);
     dv = ClampSupersampleGradient(rawDv, texelSize);
-    float2 texelFootprint = abs(du) + abs(dv);
-    subBox = clamp(texelFootprint * texelSize.zw / SUPERSAMPLE_GRID_SIZE, 1e-5, 1.0f);
-    // Blend each axis independently so an un-minified 1:1 axis stays texel-snapped while a foreshortened axis filters smoothly.
-    uvBlend = smoothstep(1.0f, 1.5f, texelFootprint * texelSize.zw);
+    float2 texelRate = EuclideanTexelRate(du, dv, texelSize);
+    // Blend each axis independently using Euclidean rates so rotated 1:1 surfaces stay texel-snapped.
+    uvBlend = SupersampleUvBlend(texelRate);
     float2 screenRates = float2(length(du * texelSize.zw), length(dv * texelSize.zw));
-    screenBlend = smoothstep(1.0f, 1.5f, screenRates);
+    screenBlend = smoothstep(1.05f, 1.5f, screenRates);
+    subBox = SupersampleBoxSize(texelRate, screenBlend);
 }
 
 void GetSupersampleTap(int x, int y, float2 screenBlend, out float2 offset, out float weight)
 {
-    offset = (float2(x, y) + 0.5f) / SUPERSAMPLE_GRID_SIZE - 0.5f;
-    // Apply Gaussian weighting only along minified screen axes so 1:1 axes keep sharp texel coverage.
-    float2 weighted = offset * screenBlend;
-    weight = exp(-2.0f * dot(weighted, weighted));
+    float2 baseOffset = (float2(x, y) + 0.5f) / SUPERSAMPLE_GRID_SIZE - 0.5f;
+    // Collapse tap spread to zero on un-minified axes so sharp edges do not take a uniform 1x1 box blur.
+    float2 filterExtent = screenBlend * lerp(1.0f, 0.55f, saturate(_SamplingSharpness));
+    offset = baseOffset * filterExtent;
+    weight = exp(-6.0f * dot(baseOffset, baseOffset));
 }
 
 float4 SampleTexture2DSupersampled(TEXTURE2D_PARAM(tex, samp), float2 atlasUv, float4 texelSize)
@@ -254,8 +272,14 @@ float4 SampleTextureFiltered(TEXTURE2D_PARAM(tex, samp), float2 atlasUv, float4 
 {
     #if defined(_TEXTURE_SAMPLING_TYPE_SUPERSAMPLED)
         return SampleTexture2DSupersampled(TEXTURE2D_ARGS(tex, samp), atlasUv, texelSize);
-    #elif defined(_TEXTURE_SAMPLING_TYPE_UPSCALED) || defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
-        return SAMPLE_TEXTURE2D_GRAD(tex, samp, UpscaleUVs(atlasUv, texelSize), ddx(atlasUv), ddy(atlasUv));
+    #elif defined(_TEXTURE_SAMPLING_TYPE_UPSCALED)
+        // Sample mip 0 with zero gradients so hardware anisotropic filtering does not smear snapped texels on angled faces.
+        return SAMPLE_TEXTURE2D_LOD(tex, samp, UpscaleUVs(atlasUv, texelSize), 0);
+    #elif defined(_TEXTURE_SAMPLING_TYPE_MIPPED)
+        // Blend snapped UVs and screen gradients toward native UVs once minification exceeds angled 1:1 rates (~1.5 texels/px).
+        float minifyBlend = smoothstep(1.6f, 2.2f, MinificationFactor(atlasUv, texelSize));
+        float2 sampledUv = lerp(UpscaleUVs(atlasUv, texelSize), atlasUv, minifyBlend);
+        return SAMPLE_TEXTURE2D_GRAD(tex, samp, sampledUv, ddx(atlasUv) * minifyBlend, ddy(atlasUv) * minifyBlend);
     #else
         return SAMPLE_TEXTURE2D_LOD(tex, samp, atlasUv, 0);
     #endif
@@ -265,9 +289,9 @@ float4 SampleDiffuseAndSecondarySupersampled(float2 atlasUv)
 {
     float2 du, dv, diffuseBox, diffuseUvBlend, screenBlend;
     GetSupersampleParams(ddx(atlasUv), ddy(atlasUv), _DiffuseMap_TexelSize, du, dv, diffuseBox, diffuseUvBlend, screenBlend);
-    float2 texelFootprint = abs(du) + abs(dv);
-    float2 secondaryBox = clamp(texelFootprint * _SecondaryMap_TexelSize.zw / SUPERSAMPLE_GRID_SIZE, 1e-5, 1.0f);
-    float2 secondaryUvBlend = smoothstep(1.0f, 1.5f, texelFootprint * _SecondaryMap_TexelSize.zw);
+    float2 secondaryRate = EuclideanTexelRate(du, dv, _SecondaryMap_TexelSize);
+    float2 secondaryBox = SupersampleBoxSize(secondaryRate, screenBlend);
+    float2 secondaryUvBlend = SupersampleUvBlend(secondaryRate);
 
     float4 sum = 0.0f;
     float weightSum = 0.0f;
