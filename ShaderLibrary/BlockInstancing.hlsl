@@ -15,17 +15,19 @@
 //               plasma writes its own mask into its own instance buffer. Both buffers keep the mask
 //               in the same bits, so one reader names one layout and a later reader does not spend
 //               a bit twice.
-//   bits 6..7   the size class: halvings from one whole cell. A whole cell is class 0, half a cell
-//               is 1, a quarter is 2, and an eighth would be 3. A row that carries no size class
-//               decodes as class 0 and draws at the cell's full scale.
-//   bits 8..31  spare, 24 bits.
+//   bits 6..9   the size class: the block's span as a signed halving exponent of one whole cell.
+//               Zero is a whole cell, one is half, two is a quarter, and a negative value — two's
+//               complement in the field — is wider than a cell: minus one is two cells. A row that
+//               carries no size class decodes as zero and draws at the cell's full scale.
+//   bits 10..31 spare, 22 bits.
 //
 // The class is the block's own size, and it is one mapping on both sides: the C# side that writes
-// the word and this decode name the same halvings. The mesh is a unit cube, so the vertex stage
-// multiplies it by the class's scale. That step is a constant halving, which is the lattice this
-// shader ships: 4 subcells per cell, 1 world unit per cell, and 1 world unit per level. A config
-// that moves those numbers needs the same change here, and the C# side reads its own config so a
-// drift fails a test beside this constant.
+// the word and this decode name the same signed halvings. The mesh is a unit cube, so the vertex
+// stage multiplies it by the class's scale, which is the cell's size over two to the class — a
+// constant halving below a cell and a doubling above one. That is the lattice this shader ships:
+// 4 subcells per cell, 1 world unit per cell, and 1 world unit per level. A config that moves
+// those numbers needs the same change here, and the C# side reads its own config so a drift fails
+// a test beside this constant.
 //
 // The keyword is a shader_feature_local, so only the material that requests it compiles the
 // instanced variants. No other material using this shader pays for the path.
@@ -101,21 +103,24 @@ float4 GetBlockInstanceColor(uint instanceID)
 //
 // So the placement never touches the object-to-world matrices. The instance pair IS the world cell
 // center, the mesh is a unit cube centered at the origin, and the view matrices do the rest.
-// The size class the row carries: the block's own span as halvings from one whole cell.
-uint GetBlockSizeClass(uint instanceID)
+// The size class the row carries: the block's span as a signed halving exponent of one whole
+// cell. The field is four bits and two's complement, so classes zero to seven are halvings of a
+// cell and classes eight to fifteen are doublings of one.
+int GetBlockSizeClass(uint instanceID)
 {
     // The word arrives as a float, so it rounds before it shifts. The stored value never exceeds
     // 2^24, so the round is exact and not a tolerance.
     float word = GetBlockInstancePosition(instanceID).w;
-    return ((uint)round(word) >> 6u) & 3u;
+    uint field = ((uint)round(word) >> 6u) & 0xFu;
+    return (int)field - ((field & 0x8u) != 0u ? 16 : 0);
 }
 
 // One side of the block's box in world units. The mesh is a unit cube, so the scale is the side:
-// a whole cell draws at 1, a quarter cell at 0.25. See the lattice note in the layout comment
-// above — the step is a constant halving of a cell.
+// a whole cell draws at 1, a quarter cell at 0.25, and two cells at 2. See the lattice note in
+// the layout comment above — the step is a signed halving of a cell.
 float GetBlockWorldScale(uint instanceID)
 {
-    return 1.0f / (float)(1u << GetBlockSizeClass(instanceID));
+    return exp2((float)(-GetBlockSizeClass(instanceID)));
 }
 
 float3 GetBlockPositionWS(float3 positionOS, uint instanceID)

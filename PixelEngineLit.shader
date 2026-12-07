@@ -106,7 +106,7 @@ Shader "PixelEngineLit"
                 // vertex stage reads the instance row for the size class and scales the unit cube, and
                 // the fragment stage reads the same row for the tint. A stage suffix compiles the other
                 // stage's conditional code out, and the blocks draw with the wrong look with nothing
-                // logged. The instance row's w packs the size class in bits 6 and 7; see the layout
+                // logged. The instance row's w packs the size class in bits 6 through 9; see the layout
                 // note in ShaderLibrary/BlockInstancing.hlsl.
                 #pragma shader_feature_local _ _BLOCK_INSTANCED
                 #pragma shader_feature_local_fragment _ _ALPHA_CUTOUT
@@ -179,7 +179,7 @@ Shader "PixelEngineLit"
                 // vertex stage reads the instance row for the size class and scales the unit cube, and
                 // the fragment stage reads the same row for the tint. A stage suffix compiles the other
                 // stage's conditional code out, and the blocks draw with the wrong look with nothing
-                // logged. The instance row's w packs the size class in bits 6 and 7; see the layout
+                // logged. The instance row's w packs the size class in bits 6 through 9; see the layout
                 // note in ShaderLibrary/BlockInstancing.hlsl.
                 #pragma shader_feature_local _ _BLOCK_INSTANCED
                 #pragma shader_feature_local_fragment _ALPHA_CUTOUT
@@ -219,7 +219,7 @@ Shader "PixelEngineLit"
                 // vertex stage reads the instance row for the size class and scales the unit cube, and
                 // the fragment stage reads the same row for the tint. A stage suffix compiles the other
                 // stage's conditional code out, and the blocks draw with the wrong look with nothing
-                // logged. The instance row's w packs the size class in bits 6 and 7; see the layout
+                // logged. The instance row's w packs the size class in bits 6 through 9; see the layout
                 // note in ShaderLibrary/BlockInstancing.hlsl.
                 #pragma shader_feature_local _ _BLOCK_INSTANCED
                 #pragma shader_feature_local_fragment _ALPHA_CUTOUT
