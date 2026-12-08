@@ -310,10 +310,13 @@ Shader "PixelEngine/Starfield Bake"
                 float bandMask = saturate(1.0 - abs(across) / max(bandWidth, 1.0));
                 bandMask = bandMask * bandMask * (3.0 - 2.0 * bandMask);
 
-                // A wide, low-frequency version of the same mask: the wash the band sits in.
+                // A wide, low-frequency version of the same mask: the wash the band sits in. The
+                // wash enters the same band step the band reads, so the halo steps in flat rings
+                // with the band instead of drawing a smooth ramp inside every deep-space band.
+                // A smooth wash here made each band read as a gradient of itself.
                 float glowMask = saturate(1.0 - abs(across) / max(bandWidth * _GlowWidth, 1.0));
                 glowMask = glowMask * glowMask * (3.0 - 2.0 * glowMask);
-                color = lerp(color, _NebulaEdge.rgb, saturate(glowMask * _GlowCover));
+                color = lerp(color, _NebulaEdge.rgb, Bands(glowMask * _GlowCover, _NebulaBands));
 
                 float detail = NebulaDetail(centered + warp);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
