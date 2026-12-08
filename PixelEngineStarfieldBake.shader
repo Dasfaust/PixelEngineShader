@@ -22,11 +22,10 @@ Shader "PixelEngine/Starfield Bake"
     // Band quantization is the PixelEngineLit step, floor(value * steps) / steps, applied to scalar
     // tones. Nebula colors and star brightness land on authored steps and never on a ramp.
     //
-    // The output stays on the palette texture: every texel blends between its two nearest
-    // ENDESGA-64 swatches in CIELab space, the perceptual space the viewport quantizer also
-    // reads, at a quantized mix step. The output is a palette mixture, a transition between two
-    // palette regions passes through quantized in-between tones, and no hard swatch flip
-    // remains. No dither runs: the quantized mix step carries the banding.
+    // The bake draws no output quantization: no dither, no nearest-swatch snap, and no
+    // two-swatch blend. The shader's primary colors are the palette colors the recipe writes,
+    // and the shader's own band machinery blends between them, so the picture flows with the
+    // palette instead of matching it texel for texel.
     //
     // Every field lattice wraps at the bake target: the sky wash, the spine wave, the warp, and the
     // dust lane all read periodic coordinates, so the strip's right edge sits beside its left edge at
@@ -80,9 +79,6 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
-        _Palette("ENDESGA-64 palette", 2D) = "white" {}
-        _QuantizePalette("Palette quantization", Range(0, 1)) = 1
-        _PaletteBlendSteps("Palette blend steps", Range(1, 8)) = 4
     }
 
     SubShader
@@ -109,14 +105,9 @@ Shader "PixelEngine/Starfield Bake"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "ShaderLibrary/IntegerHash.hlsl"
-            #include "ShaderLibrary/ColorOperations.hlsl"
-
-            TEXTURE2D(_Palette);
-            SAMPLER(sampler_Palette);
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _FieldDims;
-                float4 _Palette_TexelSize;
                 int _Seed;
                 float4 _DeepTop;
                 float4 _DeepBottom;
@@ -150,8 +141,6 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _StarWarm;
                 float _Exposure;
                 float _PaletteBands;
-                float _QuantizePalette;
-                float _PaletteBlendSteps;
             CBUFFER_END
 
             struct Attributes
@@ -202,13 +191,6 @@ Shader "PixelEngine/Starfield Bake"
             float2 CountFor(float scale)
             {
                 return max(round(_FieldDims.xy * scale), float2(2.0, 2.0));
-            }
-
-            // The Lab distance the palette snap reads. RGBToLab comes from ColorOperations.hlsl, the
-            // same perceptual space the viewport quantizer uses.
-            float labDistance(float3 lab, float3 rgb)
-            {
-                return distance(lab, RGBToLab(rgb));
             }
 
             // Four octaves on integer cell counts that double each octave. Each octave reads its own
@@ -366,50 +348,6 @@ Shader "PixelEngine/Starfield Bake"
                 if (_PaletteBands > 0.5)
                 {
                     color = Bands(color, _PaletteBands);
-                }
-
-                // The palette blend: the two nearest swatches by Lab distance, mixed in Lab space
-                // at a quantized mix step. The weight reads the two distances, zero at the near
-                // swatch and one at the far one, so a texel sitting on a swatch answers that
-                // swatch, a texel between two swatches answers an in-between tone, and the step
-                // quantization keeps the in-between tones banded rather than smooth.
-                if (_QuantizePalette > 0.001)
-                {
-                    float3 lab = RGBToLab(color);
-
-                    int paletteWidth = min((int)_Palette_TexelSize.z, 64);
-                    float3 nearLab = lab;
-                    float3 farLab = lab;
-                    float nearDistance = 1.0e30;
-                    float farDistance = 1.0e30;
-                    for (int i = 0; i < 64; ++i)
-                    {
-                        if (i >= paletteWidth)
-                        {
-                            break;
-                        }
-
-                        float2 paletteUv = float2((i + 0.5) * _Palette_TexelSize.x, 0.5);
-                        float3 swatchLab = RGBToLab(SAMPLE_TEXTURE2D(_Palette, sampler_Palette, paletteUv).rgb);
-                        float swatchDistance = distance(lab, swatchLab);
-                        if (swatchDistance < nearDistance)
-                        {
-                            farDistance = nearDistance;
-                            farLab = nearLab;
-                            nearDistance = swatchDistance;
-                            nearLab = swatchLab;
-                        }
-                        else if (swatchDistance < farDistance)
-                        {
-                            farDistance = swatchDistance;
-                            farLab = swatchLab;
-                        }
-                    }
-
-                    float mixWeight = nearDistance / max(nearDistance + farDistance, 1.0e-6);
-                    float mixStep = floor(mixWeight * _PaletteBlendSteps) / _PaletteBlendSteps;
-                    float3 blended = lerp(nearLab, farLab, mixStep);
-                    color = lerp(color, LabToRGB(blended), _QuantizePalette);
                 }
 
                 return float4(color, 1.0);
