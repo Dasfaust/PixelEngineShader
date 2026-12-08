@@ -20,7 +20,9 @@ Shader "PixelEngine/Starfield Bake"
     // baked alpha below 1.0 lets the layers behind the background show through the background.
     //
     // Band quantization is the PixelEngineLit step, floor(value * steps) / steps, applied to scalar
-    // tones. Nebula colors and star brightness land on authored steps and never on a ramp.
+    // tones. The deep-space bands and the glow rings land on authored steps. The nebula color walks
+    // a ramp of palette stops and blends between adjacent stops, so the band flows in the palette
+    // family instead of sitting in three flat steps.
     //
     // The bake draws no output quantization: no dither, no nearest-swatch snap, and no
     // two-swatch blend. The shader's primary colors are the palette colors the recipe writes,
@@ -54,6 +56,8 @@ Shader "PixelEngine/Starfield Bake"
         _NebulaOffset("Band offset (field pixels)", float) = 0
         _NebulaWidth("Band width (field pixels)", float) = 40
         _NebulaScale("Detail scale (per field pixel)", float) = 0.075
+        _NebulaRidgeMix("Ridge mix (smooth to ridged)", Range(0, 1)) = 0.5
+        _NebulaDustScale("Dust lane scale (x)", Range(0.2, 1.5)) = 0.6
         _NebulaWarp("Domain warp (field pixels)", float) = 8
         _NebulaFloor("Detail floor", Range(0, 0.9)) = 0.28
         _NebulaContrast("Detail contrast", Range(0.5, 6)) = 2.6
@@ -61,9 +65,15 @@ Shader "PixelEngine/Starfield Bake"
         _NebulaCover("Coverage", Range(0, 1)) = 0.85
         _GlowWidth("Wash width (band widths)", float) = 3.0
         _GlowCover("Wash coverage", Range(0, 1)) = 0.42
-        _NebulaEdge("Edge color", Color) = (0.200, 0.060, 0.250, 1)
-        _NebulaMid("Mid color", Color) = (0.300, 0.140, 0.350, 1)
-        _NebulaCore("Core color", Color) = (0.440, 0.270, 0.470, 1)
+        _NebulaRamp0("Ramp stop 0 (dense edge)", Color) = (0.231, 0.078, 0.263, 1)
+        _NebulaRamp1("Ramp stop 1", Color) = (0.384, 0.141, 0.380, 1)
+        _NebulaRamp2("Ramp stop 2", Color) = (0.576, 0.220, 0.561, 1)
+        _NebulaRamp3("Ramp stop 3", Color) = (0.796, 0.322, 0.788, 1)
+        _NebulaRamp4("Ramp stop 4", Color) = (0.953, 0.537, 0.961, 1)
+        _NebulaRamp5("Ramp stop 5", Color) = (0.992, 0.824, 0.929, 1)
+        _NebulaRamp6("Ramp stop 6", Color) = (0.780, 0.812, 0.867, 1)
+        _NebulaRamp7("Ramp stop 7 (bright core)", Color) = (0.580, 0.992, 1.000, 1)
+        _DustTint("Dust silhouette tint", Color) = (0.224, 0.122, 0.129, 1)
         _LaneScale("Dust lane scale (per field pixel)", float) = 0.055
         _LaneDepth("Dust lane depth", Range(0, 1)) = 0.6
 
@@ -120,6 +130,8 @@ Shader "PixelEngine/Starfield Bake"
                 float _NebulaOffset;
                 float _NebulaWidth;
                 float _NebulaScale;
+                float _NebulaRidgeMix;
+                float _NebulaDustScale;
                 float _NebulaWarp;
                 float _NebulaFloor;
                 float _NebulaContrast;
@@ -127,9 +139,15 @@ Shader "PixelEngine/Starfield Bake"
                 float _NebulaCover;
                 float _GlowWidth;
                 float _GlowCover;
-                float4 _NebulaEdge;
-                float4 _NebulaMid;
-                float4 _NebulaCore;
+                float4 _NebulaRamp0;
+                float4 _NebulaRamp1;
+                float4 _NebulaRamp2;
+                float4 _NebulaRamp3;
+                float4 _NebulaRamp4;
+                float4 _NebulaRamp5;
+                float4 _NebulaRamp6;
+                float4 _NebulaRamp7;
+                float4 _DustTint;
                 float _LaneScale;
                 float _LaneDepth;
                 float _StarStrength;
@@ -193,24 +211,30 @@ Shader "PixelEngine/Starfield Bake"
                 return max(round(_FieldDims.xy * scale), float2(2.0, 2.0));
             }
 
-            // Four octaves on integer cell counts that double each octave. Each octave reads its own
-            // lattice origin, so the octaves never share a cell.
-            float NebulaDetail(float2 coord)
+            // Filamentary FBM: three octaves of value noise on integer cell counts that double
+            // each octave, each octave read either smooth or ridged, 1 - abs(2n - 1), and the mix
+            // between the two reads one knob. The smooth octaves carry the cloud mass and the
+            // ridged octaves carry the filament wisps, so a full ridge at a small scale reads as
+            // chaos rather than as a nebula. Each octave reads its own hash salt and its own
+            // lattice origin. The lattice counts come from CountFor, so the field wraps at the
+            // bake target.
+            float RidgedFBM(float2 coord, float scale, float mix)
             {
-                float2 origin0 = float2(0.37, 0.71);
-                float2 origin1 = float2(1.13, 0.29);
-                float2 origin2 = float2(2.41, 0.83);
-                float2 origin3 = float2(4.19, 1.37);
+                float sum = 0.0;
+                float amp = 0.55;
+                float norm = 0.0;
+                for (int octave = 0; octave < 3; ++octave)
+                {
+                    float2 count = CountFor(scale * exp2(octave));
+                    float2 origin = float2(0.37 + 1.13 * octave, 0.71 + 0.83 * octave);
+                    float n = ValueNoise(coord * (count / _FieldDims.xy) + origin, count, 12 + octave);
+                    float ridge = 1.0 - abs(2.0 * n - 1.0);
+                    sum += amp * lerp(n, ridge, mix);
+                    norm += amp;
+                    amp *= 0.5;
+                }
 
-                float2 count = CountFor(_NebulaScale);
-                float sum = 0.5334 * ValueNoise(coord * (count / _FieldDims.xy) + origin0, count, 0);
-                count = CountFor(_NebulaScale * 2.0);
-                sum += 0.2667 * ValueNoise(coord * (count / _FieldDims.xy) + origin1, count, 1);
-                count = CountFor(_NebulaScale * 4.0);
-                sum += 0.1333 * ValueNoise(coord * (count / _FieldDims.xy) + origin2, count, 2);
-                count = CountFor(_NebulaScale * 8.0);
-                sum += 0.0667 * ValueNoise(coord * (count / _FieldDims.xy) + origin3, count, 3);
-                return sum;
+                return sum / norm;
             }
 
             // Stars for one layer, on a lattice that wraps at one bake target. Each cell holds at
@@ -316,26 +340,45 @@ Shader "PixelEngine/Starfield Bake"
                 // A smooth wash here made each band read as a gradient of itself.
                 float glowMask = saturate(1.0 - abs(across) / max(bandWidth * _GlowWidth, 1.0));
                 glowMask = glowMask * glowMask * (3.0 - 2.0 * glowMask);
-                color = lerp(color, _NebulaEdge.rgb, Bands(glowMask * _GlowCover, _NebulaBands));
 
-                float detail = NebulaDetail(centered + warp);
+                // The ramp the nebula color walks: eight palette stops, dense edge to bright core.
+                float3 ramp[8];
+                ramp[0] = _NebulaRamp0.rgb;
+                ramp[1] = _NebulaRamp1.rgb;
+                ramp[2] = _NebulaRamp2.rgb;
+                ramp[3] = _NebulaRamp3.rgb;
+                ramp[4] = _NebulaRamp4.rgb;
+                ramp[5] = _NebulaRamp5.rgb;
+                ramp[6] = _NebulaRamp6.rgb;
+                ramp[7] = _NebulaRamp7.rgb;
+
+                color = lerp(color, ramp[0], Bands(glowMask * _GlowCover, _NebulaBands));
+
+                float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
 
-                // The lane is a ridge in a noise field carved out of the density where the ridge
-                // stands. Its lattice reads the field's own periodic coordinates, so the lane wraps
-                // at the strip width instead of diverging across the seam.
-                float2 laneCount = CountFor(_LaneScale);
-                float2 laneUv = field * (laneCount / fieldDims);
-                float laneNoise = ValueNoise(laneUv + 5.3, laneCount, 7);
+                // The lane is a ridge in a warped ridged field carved out of the density where the
+                // ridge stands, and it tints the occluded edge toward the warm umber silhouette
+                // before the density drops to deep space. Its lattice reads the field's own
+                // periodic coordinates, so the lane wraps at the strip width instead of diverging
+                // across the seam.
+                float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale, _NebulaRidgeMix);
                 float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.0 - 1.0) * bandMask;
+                color = lerp(color, _DustTint.rgb, saturate(lane * _LaneDepth));
 
                 float density = saturate(detail * bandMask - lane * _LaneDepth);
 
-                // The density drives both the color mix and the coverage through the same quantized
-                // tone, so the band shows authored colors at authored coverage steps.
+                // The nebula color walks the ramp: the density sets the position along the eight
+                // stops and the color blends between the two stops around it, so the band flows in
+                // the palette family. The coverage reads the quantized tone, so the band's edge
+                // still steps.
+                float t = saturate(density);
+                float seg = t * 7.0;
+                int stop = (int)floor(seg);
+                float stopFrac = seg - (float)stop;
+                int nextStop = min(stop + 1, 7);
+                float3 nebula = lerp(ramp[stop], ramp[nextStop], stopFrac);
                 float tone = Bands(density, _NebulaBands);
-                float3 nebula = lerp(_NebulaEdge.rgb, _NebulaMid.rgb, saturate(tone * 2.0));
-                nebula = lerp(nebula, _NebulaCore.rgb, saturate(tone * 2.0 - 1.0));
                 color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4));
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
