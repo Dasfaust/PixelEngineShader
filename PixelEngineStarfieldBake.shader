@@ -22,10 +22,9 @@ Shader "PixelEngine/Starfield Bake"
     // Band quantization is the PixelEngineLit step, floor(value * steps) / steps, applied to scalar
     // tones. Nebula colors and star brightness land on authored steps and never on a ramp.
     //
-    // The output quantizes to a palette texture: an ordered Bayer dither runs in CIELab space, the
-    // perceptual space the viewport quantizer also reads, and the dithered color snaps to the nearest
-    // swatch by Lab distance. The dither turns a flat ramp into flowing pixel-art steps between two
-    // swatches, and the snap keeps every texel on the palette.
+    // The output quantizes to a palette texture: the nearest ENDESGA-64 swatch by CIELab distance,
+    // the perceptual space the viewport quantizer also reads. No dither runs: the snap alone keeps
+    // every texel on the palette.
     //
     // Every field lattice wraps at the bake target: the sky wash, the spine wave, the warp, and the
     // dust lane all read periodic coordinates, so the strip's right edge sits beside its left edge at
@@ -81,7 +80,6 @@ Shader "PixelEngine/Starfield Bake"
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
         _Palette("ENDESGA-64 palette", 2D) = "white" {}
         _QuantizePalette("Palette quantization", Range(0, 1)) = 1
-        _DitherStrength("Ordered dither strength", Range(0, 1)) = 1
     }
 
     SubShader
@@ -150,7 +148,6 @@ Shader "PixelEngine/Starfield Bake"
                 float _Exposure;
                 float _PaletteBands;
                 float _QuantizePalette;
-                float _DitherStrength;
             CBUFFER_END
 
             struct Attributes
@@ -179,20 +176,6 @@ Shader "PixelEngine/Starfield Bake"
             // UintHash, Hash01, and WrapLattice come from ShaderLibrary/IntegerHash.hlsl, the same
             // helpers the star layer reads. One hash means a field built at one seed reads the same
             // stars from the bake and from the layer.
-
-            // The ordered dither of the palette snap: a 4x4 Bayer matrix read at the texel, in
-            // [0, 1). The pattern period is 4 texels, and the bake target is a whole multiple of 4,
-            // so the dither grid wraps with the strip.
-            float Bayer2(float2 a)
-            {
-                a = floor(a);
-                return frac(a.x * 0.5 + a.y * a.y * 0.75);
-            }
-
-            float Bayer4(float2 a)
-            {
-                return frac(Bayer2(a * 0.5) * 0.25 + Bayer2(a));
-            }
 
             // Value noise on a wrapping integer lattice, in [0, 1]. The octave index is the hash salt,
             // so the four octaves never read the same hash cell.
@@ -381,14 +364,11 @@ Shader "PixelEngine/Starfield Bake"
                     color = Bands(color, _PaletteBands);
                 }
 
-                // The palette snap: an ordered Bayer dither in CIELab space, then the nearest swatch
-                // by Lab distance. The dither spreads a flat ramp over two swatches in flowing
-                // pixel-art steps; the snap puts every texel on the palette.
+                // The palette snap: the nearest swatch by Lab distance. Every texel lands on the
+                // palette, and no dither spreads a ramp over two swatches.
                 if (_QuantizePalette > 0.001)
                 {
-                    float2 texel = floor(bakeUv * fieldDims);
                     float3 lab = RGBToLab(color);
-                    lab += (Bayer4(texel) - 0.5) * _DitherStrength * 6.0;
 
                     int paletteWidth = min((int)_Palette_TexelSize.z, 64);
                     float3 bestSwatch = color;
