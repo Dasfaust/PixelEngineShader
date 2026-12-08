@@ -34,24 +34,4 @@ float3 RGBToLab(float3 rgb)
     return XYZToLab(RGBToXYZ(rgb));
 }
 
-// The inverse of RGBToLab: CIELab back to the same linear RGB the forward pair read.
-// The white point and the matrix are the forward pair's own, so a Lab value round-trips
-// through LabToRGB(RGBToLab(color)) to within float precision.
-float3 LabToRGB(float3 lab)
-{
-    float fy = (lab.x + 16.0) / 116.0;
-    float3 f = float3(fy + lab.y / 500.0, fy, fy - lab.z / 200.0);
-    float3 cube = f * f * f;
-    float3 mask = step(0.008856, cube);
-    float3 xyz = lerp((f - 16.0 / 116.0) / 7.787, cube, mask);
-    xyz *= float3(0.90547, 1.0, 1.08883);
-
-    float3x3 mat = float3x3(
-        3.2404542, -1.5371385, -0.4985314,
-        -0.9692660, 1.8760108, 0.0415560,
-        0.0556434, -0.2040259, 1.0572252
-    );
-    return max(mul(mat, xyz), 0.0);
-}
-
 #endif
