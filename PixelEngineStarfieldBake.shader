@@ -21,6 +21,16 @@ Shader "PixelEngine/Starfield Bake"
     //
     // Band quantization is the PixelEngineLit step, floor(value * steps) / steps, applied to scalar
     // tones. Nebula colors and star brightness land on authored steps and never on a ramp.
+    //
+    // The output quantizes to a palette texture: an ordered Bayer dither runs in CIELab space, the
+    // perceptual space the viewport quantizer also reads, and the dithered color snaps to the nearest
+    // swatch by Lab distance. The dither turns a flat ramp into flowing pixel-art steps between two
+    // swatches, and the snap keeps every texel on the palette.
+    //
+    // Every field lattice wraps at the bake target: the sky wash, the spine wave, the warp, and the
+    // dust lane all read periodic coordinates, so the strip's right edge sits beside its left edge at
+    // every seed. The spine is a great-circle wave, y center as a sine of the strip fraction, because
+    // a tilted straight line across the strip cannot wrap.
 
     Properties
     {
@@ -31,12 +41,16 @@ Shader "PixelEngine/Starfield Bake"
         _Seed("Field seed", int) = 1
 
         [Header(Deep space)]
-        _DeepTop("Deep color (view top)", Color) = (0.043, 0.016, 0.078, 1)
-        _DeepBottom("Deep color (view bottom)", Color) = (0.137, 0.031, 0.165, 1)
+        _DeepTop("Deep color (view top)", Color) = (0.102, 0.098, 0.196, 1)
+        _DeepBottom("Deep color (view bottom)", Color) = (0.055, 0.027, 0.106, 1)
         _GradientBands("Gradient bands", Range(2, 32)) = 14
+        _SkyWashWarp("Sky wash warp (field pixels)", Range(0, 200)) = 60
+        _SkyWashScale("Sky wash scale (per field pixel)", float) = 0.0008
 
         [Header(Nebula band)]
-        _NebulaAngle("Band angle (degrees)", Range(0, 180)) = 100
+        _NebulaAngle("Spine wave phase (degrees)", Range(0, 360)) = 100
+        _NebulaWaveAmp("Spine wave amplitude (field pixels)", Range(0, 240)) = 60
+        _NebulaWaveAmp2("Spine second harmonic (field pixels)", Range(0, 120)) = 18
         _NebulaOffset("Band offset (field pixels)", float) = 0
         _NebulaWidth("Band width (field pixels)", float) = 40
         _NebulaScale("Detail scale (per field pixel)", float) = 0.075
@@ -65,6 +79,9 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
+        _Palette("ENDESGA-64 palette", 2D) = "white" {}
+        _QuantizePalette("Palette quantization", Range(0, 1)) = 1
+        _DitherStrength("Ordered dither strength", Range(0, 1)) = 1
     }
 
     SubShader
@@ -91,14 +108,23 @@ Shader "PixelEngine/Starfield Bake"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "ShaderLibrary/IntegerHash.hlsl"
+            #include "ShaderLibrary/ColorOperations.hlsl"
+
+            TEXTURE2D(_Palette);
+            SAMPLER(sampler_Palette);
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _FieldDims;
+                float4 _Palette_TexelSize;
                 int _Seed;
                 float4 _DeepTop;
                 float4 _DeepBottom;
                 float _GradientBands;
+                float _SkyWashWarp;
+                float _SkyWashScale;
                 float _NebulaAngle;
+                float _NebulaWaveAmp;
+                float _NebulaWaveAmp2;
                 float _NebulaOffset;
                 float _NebulaWidth;
                 float _NebulaScale;
@@ -123,6 +149,8 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _StarWarm;
                 float _Exposure;
                 float _PaletteBands;
+                float _QuantizePalette;
+                float _DitherStrength;
             CBUFFER_END
 
             struct Attributes
@@ -152,6 +180,20 @@ Shader "PixelEngine/Starfield Bake"
             // helpers the star layer reads. One hash means a field built at one seed reads the same
             // stars from the bake and from the layer.
 
+            // The ordered dither of the palette snap: a 4x4 Bayer matrix read at the texel, in
+            // [0, 1). The pattern period is 4 texels, and the bake target is a whole multiple of 4,
+            // so the dither grid wraps with the strip.
+            float Bayer2(float2 a)
+            {
+                a = floor(a);
+                return frac(a.x * 0.5 + a.y * a.y * 0.75);
+            }
+
+            float Bayer4(float2 a)
+            {
+                return frac(Bayer2(a * 0.5) * 0.25 + Bayer2(a));
+            }
+
             // Value noise on a wrapping integer lattice, in [0, 1]. The octave index is the hash salt,
             // so the four octaves never read the same hash cell.
             float ValueNoise(float2 p, float2 countF, int octave)
@@ -173,6 +215,13 @@ Shader "PixelEngine/Starfield Bake"
             float2 CountFor(float scale)
             {
                 return max(round(_FieldDims.xy * scale), float2(2.0, 2.0));
+            }
+
+            // The Lab distance the palette snap reads. RGBToLab comes from ColorOperations.hlsl, the
+            // same perceptual space the viewport quantizer uses.
+            float labDistance(float3 lab, float3 rgb)
+            {
+                return distance(lab, RGBToLab(rgb));
             }
 
             // Four octaves on integer cell counts that double each octave. Each octave reads its own
@@ -256,19 +305,30 @@ Shader "PixelEngine/Starfield Bake"
                 float2 centered = field - fieldDims * 0.5;
 
                 const float degreesToRadians = 0.017453292519949215;
+                const float tau = 6.283185307179586;
 
-                // Deep space: a gradient in field space that brightens toward the target's bottom,
-                // the cast the background art carries.
-                float gradientTone = Bands(saturate(0.5 - centered.y / fieldDims.y), _GradientBands);
+                // Deep space: the vertical tone, bent by a coarse wrapped noise wash so no horizontal
+                // ruler stripes span the sky. Both wash octaves read periodic lattices, so the bend
+                // joins the strip's right edge to its left.
+                float2 washCount = CountFor(_SkyWashScale);
+                float2 washUv = field * (washCount / fieldDims);
+                float wash = ValueNoise(washUv + 3.7, washCount, 8);
+                float washFine = ValueNoise(washUv * 2.0 + 9.1, max(washCount * 2.0, 2.0), 9);
+                float washTone = (wash - 0.5) * 0.7 + (washFine - 0.5) * 0.3;
+                float gradientTone = Bands(saturate(0.5 - centered.y / fieldDims.y
+                    + washTone * _SkyWashWarp / fieldDims.y), _GradientBands);
                 float3 color = lerp(_DeepTop.rgb, _DeepBottom.rgb, gradientTone);
 
-                // Nebula band: one axis runs along the band, the other across it.
-                float bandSine, bandCosine;
-                sincos(_NebulaAngle * degreesToRadians, bandSine, bandCosine);
-                float2 bandAxis = float2(bandCosine, bandSine);
-                float2 bandNormal = float2(-bandSine, bandCosine);
-                float across = dot(centered, bandNormal) - _NebulaOffset;
-                float along = dot(centered, bandAxis);
+                // Nebula spine: a great-circle wave, the strip fraction's sine, so the band's center
+                // line wraps at the strip width. The phase knob shifts the wave, and the second
+                // harmonic bends it at twice the frequency. The distance across the band is the
+                // vertical gap to that wave.
+                float phase = _NebulaAngle * degreesToRadians;
+                float x01 = field.x / fieldDims.x;
+                float yCenter = _NebulaOffset
+                    + _NebulaWaveAmp * sin(tau * x01 + phase)
+                    + _NebulaWaveAmp2 * sin(2.0 * tau * x01 + 2.0 * phase + 1.7);
+                float across = centered.y - yCenter;
 
                 float2 warpSource = (centered + 17.3) * (CountFor(_NebulaScale * 0.35) / fieldDims);
                 float2 warp = (float2(ValueNoise(warpSource, CountFor(_NebulaScale * 0.35), 4),
@@ -289,13 +349,12 @@ Shader "PixelEngine/Starfield Bake"
                 float detail = NebulaDetail(centered + warp);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
 
-                // The lane is a ridge in a noise field stretched along the band, carved out of the
-                // density where the ridge stands. Its lattice wraps on the band axes at the target's
-                // extent along each axis.
-                float2 laneExtent = float2(abs(fieldDims.x * bandAxis.x) + abs(fieldDims.y * bandAxis.y),
-                                           abs(fieldDims.x * bandNormal.x) + abs(fieldDims.y * bandNormal.y));
-                float2 laneCount = max(round(laneExtent * _LaneScale * float2(0.5, 1.0)), float2(2.0, 2.0));
-                float laneNoise = ValueNoise(float2(along, across) * (laneCount / laneExtent), laneCount, 7);
+                // The lane is a ridge in a noise field carved out of the density where the ridge
+                // stands. Its lattice reads the field's own periodic coordinates, so the lane wraps
+                // at the strip width instead of diverging across the seam.
+                float2 laneCount = CountFor(_LaneScale);
+                float2 laneUv = field * (laneCount / fieldDims);
+                float laneNoise = ValueNoise(laneUv + 5.3, laneCount, 7);
                 float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.0 - 1.0) * bandMask;
 
                 float density = saturate(detail * bandMask - lane * _LaneDepth);
@@ -320,6 +379,38 @@ Shader "PixelEngine/Starfield Bake"
                 if (_PaletteBands > 0.5)
                 {
                     color = Bands(color, _PaletteBands);
+                }
+
+                // The palette snap: an ordered Bayer dither in CIELab space, then the nearest swatch
+                // by Lab distance. The dither spreads a flat ramp over two swatches in flowing
+                // pixel-art steps; the snap puts every texel on the palette.
+                if (_QuantizePalette > 0.001)
+                {
+                    float2 texel = floor(bakeUv * fieldDims);
+                    float3 lab = RGBToLab(color);
+                    lab += (Bayer4(texel) - 0.5) * _DitherStrength * 6.0;
+
+                    int paletteWidth = min((int)_Palette_TexelSize.z, 64);
+                    float3 bestSwatch = color;
+                    float bestDistance = 1.0e30;
+                    for (int i = 0; i < 64; ++i)
+                    {
+                        if (i >= paletteWidth)
+                        {
+                            break;
+                        }
+
+                        float2 paletteUv = float2((i + 0.5) * _Palette_TexelSize.x, 0.5);
+                        float3 swatch = SAMPLE_TEXTURE2D(_Palette, sampler_Palette, paletteUv).rgb;
+                        float distance = labDistance(lab, swatch);
+                        if (distance < bestDistance)
+                        {
+                            bestDistance = distance;
+                            bestSwatch = swatch;
+                        }
+                    }
+
+                    color = lerp(color, bestSwatch, _QuantizePalette);
                 }
 
                 return float4(color, 1.0);
