@@ -364,11 +364,11 @@ Shader "PixelEngine/Starfield Bake"
                 float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale, _NebulaRidgeMix);
                 float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.0 - 1.0) * bandMask;
 
-                // The lane reads as occlusion: the color beneath it, darkened to a silhouette with
-                // a small umber nudge. A heavy lane darkens the gas instead of shifting its hue,
-                // so a deep dust draw cannot mix a second hue into the band.
+                // The lane reads as occlusion: the color beneath it, darkened and carrying the umber
+                // half of a silhouette mix. A heavy lane darkens and warms the gas together, so it
+                // reads as a dust pillar without mixing a second hue flat over the band.
                 float dust = saturate(lane * _LaneDepth);
-                float3 silhouette = lerp(color * 0.35, _DustTint.rgb, 0.2);
+                float3 silhouette = lerp(color * 0.35, _DustTint.rgb, 0.5);
                 color = lerp(color, silhouette, dust);
 
                 float density = saturate(detail * bandMask - lane * _LaneDepth);
