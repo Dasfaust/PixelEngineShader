@@ -20,7 +20,7 @@ Shader "PixelEngine/Starfield Bake"
     // baked alpha below 1.0 lets the layers behind the background show through the background.
     //
     // Band quantization is the PixelEngineLit step, floor(value * steps) / steps, applied to scalar
-    // tones. The deep-space bands and the glow rings land on authored steps. The nebula color walks
+    // tones. The deep-space bands land on authored steps. The nebula color walks
     // a ramp of palette stops and blends between adjacent stops, so the band flows in the palette
     // family instead of sitting in three flat steps.
     //
@@ -63,8 +63,6 @@ Shader "PixelEngine/Starfield Bake"
         _NebulaContrast("Detail contrast", Range(0.5, 6)) = 2.6
         _NebulaBands("Density bands", Range(2, 32)) = 6
         _NebulaCover("Coverage", Range(0, 1)) = 0.85
-        _GlowWidth("Wash width (band widths)", float) = 3.0
-        _GlowCover("Wash coverage", Range(0, 1)) = 0.42
         _NebulaRamp0("Ramp stop 0 (dense edge)", Color) = (0.231, 0.078, 0.263, 1)
         _NebulaRamp1("Ramp stop 1", Color) = (0.384, 0.141, 0.380, 1)
         _NebulaRamp2("Ramp stop 2", Color) = (0.576, 0.220, 0.561, 1)
@@ -137,8 +135,6 @@ Shader "PixelEngine/Starfield Bake"
                 float _NebulaContrast;
                 float _NebulaBands;
                 float _NebulaCover;
-                float _GlowWidth;
-                float _GlowCover;
                 float4 _NebulaRamp0;
                 float4 _NebulaRamp1;
                 float4 _NebulaRamp2;
@@ -334,13 +330,6 @@ Shader "PixelEngine/Starfield Bake"
                 float bandMask = saturate(1.0 - abs(across) / max(bandWidth, 1.0));
                 bandMask = bandMask * bandMask * (3.0 - 2.0 * bandMask);
 
-                // A wide, low-frequency version of the same mask: the wash the band sits in. The
-                // wash enters the same band step the band reads, so the halo steps in flat rings
-                // with the band instead of drawing a smooth ramp inside every deep-space band.
-                // A smooth wash here made each band read as a gradient of itself.
-                float glowMask = saturate(1.0 - abs(across) / max(bandWidth * _GlowWidth, 1.0));
-                glowMask = glowMask * glowMask * (3.0 - 2.0 * glowMask);
-
                 // The ramp the nebula color walks: eight palette stops, dense edge to bright core.
                 float3 ramp[8];
                 ramp[0] = _NebulaRamp0.rgb;
@@ -351,8 +340,6 @@ Shader "PixelEngine/Starfield Bake"
                 ramp[5] = _NebulaRamp5.rgb;
                 ramp[6] = _NebulaRamp6.rgb;
                 ramp[7] = _NebulaRamp7.rgb;
-
-                color = lerp(color, ramp[0], Bands(glowMask * _GlowCover, _NebulaBands));
 
                 float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
