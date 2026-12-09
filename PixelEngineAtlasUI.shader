@@ -92,7 +92,8 @@ Shader "PixelEngine/Atlas UI Sample"
             half4 frag(Varyings varyings) : SV_Target
             {
                 float2 texelUv;
-                float4 box = _RegionRect.zw > 0.0 ? _RegionRect : float4(0.0, 0.0, 1.0, 1.0);
+                float4 box = (_RegionRect.z > 0.0 && _RegionRect.w > 0.0) ? _RegionRect
+                    : float4(0.0, 0.0, 1.0, 1.0);
                 #if defined(_TEXEL_BLEND)
                     texelUv = BilinearPointSamplingUV(varyings.uv, box, _MainTex_TexelSize);
                 #else
