@@ -365,14 +365,15 @@ Shader "PixelEngine/Starfield Bake"
                 // before the density drops to deep space. Its lattice reads the field's own
                 // periodic coordinates, so the lane wraps at the strip width instead of diverging
                 // across the seam.
-                float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale, _NebulaRidgeMix);
-                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.0 - 1.0) * bandMask;
+                float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
+                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
 
-                // The lane reads as occlusion: the color beneath it, darkened and carrying the umber
-                // half of a silhouette mix. A heavy lane darkens and warms the gas together, so it
-                // reads as a dust pillar without mixing a second hue flat over the band.
+                // The lane reads as occlusion: the color beneath it, darkened less and carrying a
+                // brightened umber, so the dust reads as a warm brown pillar at a readable weight.
+                // A gamut read called the dust missing or too thin on most seeds: the ridge crest
+                // was narrow, the silhouette too dark against dark pockets, and the umber too shy.
                 float dust = saturate(lane * _LaneDepth);
-                float3 silhouette = lerp(color * 0.35, _DustTint.rgb, 0.5);
+                float3 silhouette = lerp(color * 0.45, _DustTint.rgb, 0.7);
                 color = lerp(color, silhouette, dust);
 
                 float density = saturate(detail * bandMask - lane * _LaneDepth);
