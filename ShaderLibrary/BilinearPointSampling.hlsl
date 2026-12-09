@@ -3,31 +3,36 @@
 
 // https://www.youtube.com/watch?v=d6tp43wZqps
 //
-// Two answers with one gate at one texel per pixel. While a texel covers at
-// least one pixel, snap to the texel center with a hard step: the answer never
-// depends on where a pixel center falls inside its texel, so an integer
-// upscale stays crisp at every phase. Once a texel minifies below one pixel,
-// follow a continuous remap: its smoothstep bridges the floor jump, so the
-// mapping moves smoothly under a zoom and a minified background scales without
-// creeping or aliasing. The two answers are never mixed: a mix drifts at
-// sub-texel speed while the zoom moves, and that drift reads as creep.
-float2 BilinearPointSamplingUV(float2 uv, float4 texelSize)
+// The original snap-and-ramp, run inside a box: the uv region the screen reads.
+// The box carries the two numbers the snap needs and the full texture cannot
+// give. Its scale is the region's texels over the screen's pixels, uniform
+// across the screen, so the snap window does not wobble per quad. Its phase is
+// anchored to the region corner, so the texel grid rides the picture the screen
+// reads instead of the texture grid a fractional region offset slides across.
+//
+// Inside the box the ramp behaves as it always did: at an integer magnification
+// every pixel center lands at frac zero or at the window edge, so the
+// smoothstep answers zero or one and each pixel snaps whole to a texel center.
+// Under motion and under minification the mapping stays continuous, so nothing
+// pops, creeps, or shimmers.
+float2 BilinearPointSamplingUV(float2 uv, float4 box, float4 texelSize)
 {
-    // Texels one pixel spans: below one the texel is magnified, above one it is
-    // minified. The gate sits at one texel per pixel.
-    float2 texelsPerPixel = max(fwidth(uv) * texelSize.zw, 1e-5);
-    float2 cell = uv * texelSize.zw;
+    // The box in texels: its uv size over the texture's texel size.
+    float2 boxTexels = box.zw * texelSize.zw;
 
-    // Magnified or 1:1: the texel center, hard.
-    float2 snapped = floor(cell) + 0.5;
+    // The sample position inside the box, in texels, shifted by half the
+    // texel footprint so an integer magnification lands the pixel centers on
+    // texel centers or on the window edge.
+    float2 boxUV = (uv - box.xy) / box.zw;
+    float2 boxSize = clamp(fwidth(uv) * texelSize.zw, 1e-5, 1);
+    float2 tx = boxUV * boxTexels - 0.5 * boxSize;
 
-    // Minified: a continuous remap. The ramp runs the full texel and lands on
-    // the next texel's center at the texel edge, so the mapping crosses texel
-    // boundaries without a jump.
-    float2 ramped = floor(cell) + 0.5 + smoothstep(0.0, 1.0, frac(cell));
+    // The ramp bridges the floor jump, so the mapping is continuous across a
+    // texel edge and under motion.
+    float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
+    float2 sampled = (floor(tx) + 0.5 + txOffset) / boxTexels;
 
-    float2 gate = step(1.0, texelsPerPixel);
-    return lerp(snapped, ramped, gate) * texelSize.xy;
+    return box.xy + sampled * box.zw;
 }
 
 #endif

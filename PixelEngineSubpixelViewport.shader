@@ -99,8 +99,13 @@ Shader "PixelEngineSubpixelViewport"
                 // seam (SubpixelCameraBase.GetAdjustedViewportPosition).
                 float2 windowSize = 1.0 - 2.0 * _EdgeMargin * _MainTex_TexelSize.xy;
                 float2 adjustedUv = (varyings.uv - 0.5) / _ZoomLevel * windowSize + 0.5 + _SubPixelOffset.xy;
+                // The box is the clean inner window the screen reads: the margin
+                // stripped off every edge. The snap runs inside it, so its scale is
+                // the window's texels over the screen's pixels and its phase rides
+                // the window corner.
+                float4 box = float4(_EdgeMargin * _MainTex_TexelSize.xy, windowSize);
                 half4 originalColor = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex,
-                    BilinearPointSamplingUV(adjustedUv, _MainTex_TexelSize), ddx(adjustedUv), ddy(adjustedUv));
+                    BilinearPointSamplingUV(adjustedUv, box, _MainTex_TexelSize), ddx(adjustedUv), ddy(adjustedUv));
                 
                 #if defined(_ALPHA_CUTOUT)
                     clip(originalColor.a - _Cutoff);
