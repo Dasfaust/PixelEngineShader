@@ -99,9 +99,11 @@ Shader "PixelEngine/Starfield Bake"
         _SecondaryBandThin("Veil thinning inside the band", Range(0, 1)) = 0.8
         _ClusterCount("Open clusters", Range(0, 6)) = 1
         _ClusterBoost("Cluster star boost", Range(0, 2)) = 0.8
-        _GalaxyCount("Distant galaxies", Range(0, 6)) = 1
+        _GalaxyCount("Distant galaxies", Range(0, 18)) = 10
         _GalaxyCore("Galaxy core", Color) = (0.976, 0.918, 0.812, 1)
-        _GalaxyHalo("Galaxy halo", Color) = (0.396, 0.451, 0.573, 1)
+        _GalaxyHalo("Galaxy halo", Color) = (0.0, 0.596, 0.863, 1)
+        _GalaxyCoreB("Galaxy core alternate", Color) = (0.580, 0.992, 1.0, 1)
+        _GalaxyHaloB("Galaxy halo alternate", Color) = (0.576, 0.220, 0.561, 1)
 
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
@@ -190,6 +192,8 @@ Shader "PixelEngine/Starfield Bake"
                 float _GalaxyCount;
                 float4 _GalaxyCore;
                 float4 _GalaxyHalo;
+                float4 _GalaxyCoreB;
+                float4 _GalaxyHaloB;
                 float _Exposure;
                 float _PaletteBands;
                 float _DebugView;
@@ -668,11 +672,12 @@ Shader "PixelEngine/Starfield Bake"
                 // stars afterwards, so a crowded galaxy reads as a galaxy, not as a star field.
                 float occluder = saturate(tone * _NebulaCover * 1.4);
                 float galaxyBoost = 0.0;
+                float spiralBoost = 0.0;
                 int galaxyCount = (int)_GalaxyCount;
-                float2 gPos[6];
-                float gTilt[6];
-                float gRad[6];
-                for (int g = 0; g < 6; ++g)
+                float2 gPos[18];
+                float gTilt[18];
+                float gRad[18];
+                for (int g = 0; g < 18; ++g)
                 {
                     if (g >= galaxyCount)
                     {
@@ -682,7 +687,10 @@ Shader "PixelEngine/Starfield Bake"
                     float yRoll = Hash01(int2(g, _Seed), 123);
                     float gy = (yRoll < 0.5) ? (0.08 + 0.20 * yRoll * 2.0) : (0.75 + 0.20 * (yRoll - 0.5) * 2.0);
                     gPos[g] = float2(Hash01(int2(g, _Seed), 121) * _FieldDims.x, gy * _FieldDims.y);
-                    gRad[g] = 12.0 + 8.0 * Hash01(int2(g, _Seed), 127);
+                    // The scale varies widely: the square of the roll keeps most galaxies small
+                    // and lets a few run large.
+                    float gScale = Hash01(int2(g, _Seed), 127);
+                    gRad[g] = 6.0 + 24.0 * gScale * gScale;
                     gTilt[g] = Hash01(int2(g, _Seed), 129) * 3.14159;
                     float2 delta = field - gPos[g];
                     delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
@@ -690,6 +698,13 @@ Shader "PixelEngine/Starfield Bake"
                         delta.x * sin(gTilt[g]) + delta.y * cos(gTilt[g]));
                     float t = length(rot / float2(1.0, 1.6)) / gRad[g];
                     galaxyBoost = max(galaxyBoost, 1.0 - smoothstep(0.4, 1.2, t));
+                    // The arm crest of the same phase the draw uses, faded out past mid radius:
+                    // it gates a fine-lattice star pass, so stars cluster along the arms while the
+                    // general field stays exactly as the rest of the sky left it.
+                    float sAngle = atan2(rot.y, rot.x);
+                    float armThin = smoothstep(0.45, 0.9, 0.5 + 0.5 * sin(2.0 * sAngle + t * 9.0));
+                    float footprint = 1.0 - smoothstep(0.75, 1.0, t);
+                    spiralBoost = max(spiralBoost, armThin * footprint);
                 }
 
                 // BG11c-2: the secondary emission veil covers the whole strip like a dust layer:
@@ -707,14 +722,19 @@ Shader "PixelEngine/Starfield Bake"
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
-                float4 star0 = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
-                float4 star1 = StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
-                float4 star2 = StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                float4 star0 = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (0.45 + 1.1 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
+                float4 star1 = StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (0.45 + 1.1 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
+                float4 star2 = StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (0.45 + 1.1 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                // The spiral star pass: a fine lattice whose presence is gated by the arm crest, so
+                // stars trace each galaxy's arms and stand nowhere else. The general field above is
+                // untouched, which is how the clustering raises without raising the density.
+                float4 star3 = StarLayer(field, 7.0, spiralBoost * 0.9, 0.85, 3);
                 // Stars are opaque sprites: a star in front hides the star behind it, so two stars
                 // landing on one spot read as depth instead of one fused bright glyph.
                 float3 stars = star0.rgb;
                 stars = lerp(stars, star1.rgb, star1.a);
                 stars = lerp(stars, star2.rgb, star2.a);
+                stars = lerp(stars, star3.rgb, star3.a);
                 stars *= 1.0 - 0.7 * occluder;
 
                 color += stars * _StarStrength;
@@ -728,9 +748,11 @@ Shader "PixelEngine/Starfield Bake"
                 veilTint = lerp(veilTint, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
                 color = lerp(color, veilTint, veil * _SecondaryCloud);
 
-                // BG11c: distant pixel galaxies draw on top of the stars: a bright core, two-arm
-                // spiral modulation, and a quantized outer halo, away from the nebula spine.
-                for (int g = 0; g < 6; ++g)
+                // BG11c: distant pixel galaxies draw on top of the stars: a bright core, a two-arm
+                // spiral with a tighter turn, and a quantized outer halo, away from the nebula
+                // spine. Each galaxy picks its own core and halo from the pair the recipe authored,
+                // so one strip carries warm and cool galaxies side by side.
+                for (int g = 0; g < 18; ++g)
                 {
                     if (g >= galaxyCount)
                     {
@@ -744,10 +766,14 @@ Shader "PixelEngine/Starfield Bake"
                     float t = length(rot / float2(1.0, 1.6)) / gRad[g];
                     float core = saturate((0.35 - t) * 3.0);
                     float angle = atan2(rot.y, rot.x);
-                    float arms = 0.5 + 0.5 * sin(2.0 * angle + t * 6.0);
+                    float arms = 0.5 + 0.5 * sin(2.0 * angle + t * 9.0);
                     float halo = Bands(saturate((1.0 - t) * 1.2), 3.0);
-                    float3 galaxy = _GalaxyCore.rgb * Bands(core, 4.0)
-                        + _GalaxyHalo.rgb * halo * arms * 0.5;
+                    float3 coreColor = lerp(_GalaxyCore.rgb, _GalaxyCoreB.rgb,
+                        step(0.5, Hash01(int2(g, _Seed), 131)));
+                    float3 haloColor = lerp(_GalaxyHalo.rgb, _GalaxyHaloB.rgb,
+                        step(0.5, Hash01(int2(g, _Seed), 133)));
+                    float3 galaxy = coreColor * Bands(core, 4.0)
+                        + haloColor * halo * arms * 0.7;
                     color += galaxy * _StarStrength;
                 }
 
