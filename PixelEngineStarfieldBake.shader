@@ -387,6 +387,7 @@ Shader "PixelEngine/Starfield Bake"
                 float coreAcc = 0.0;
                 float rimAcc = 0.0;
                 float ringT = 0.0;
+                float ringGuard = 0.0;
                 float pocketMask = 0.0;
                 int cavityCount = (int)_CavityCount;
                 float2 wobbleCount = CountFor(0.02);
@@ -421,6 +422,11 @@ Shader "PixelEngine/Starfield Bake"
                         rimAcc = rimThis;
                         ringT = saturate((dist - (1.0 - rimWidth)) / (2.0 * rimWidth));
                     }
+
+                    // The guard runs wider than the band: a dust margin on both sides of any ring,
+                    // so a bubble meets the wall at a trench instead of running through its soft
+                    // edges and reading as a cloud crossing a ring.
+                    ringGuard = max(ringGuard, saturate(1.0 - abs(dist - 1.0) / (rimWidth + 0.35)));
                 }
 
                 // Where the pocket stands, the nebula stops behind it: the exclusion kills the
@@ -485,7 +491,7 @@ Shader "PixelEngine/Starfield Bake"
                 // The bubble yields to any ring that crosses it: where another pocket's wall
                 // stands, the bubble's fill holds off, so a crossing reads as one ring over dust
                 // instead of a gas cloud spilling through a wall.
-                float bubble = coreAcc * _CavityCore * 0.35 * (1.0 - rimAcc);
+                float bubble = coreAcc * _CavityCore * 0.35 * (1.0 - ringGuard);
                 float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
                 color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
 
