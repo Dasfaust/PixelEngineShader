@@ -538,8 +538,11 @@ Shader "PixelEngine/Starfield Bake"
                         break;
                     }
 
+                    // The pocket rides the band's spine at its own azimuth, with a small jitter,
+                    // so a cavity sits within the strip instead of floating above it.
+                    float jitter = (Hash01(int2(c, _Seed), 103) - 0.5) * 0.10 * _FieldDims.y;
                     float2 center = float2(Hash01(int2(c, _Seed), 101) * _FieldDims.x,
-                        (0.30 + 0.40 * Hash01(int2(c, _Seed), 103)) * _FieldDims.y);
+                        yCenter + 0.5 * _FieldDims.y + jitter);
                     float radius = 60.0 + 60.0 * Hash01(int2(c, _Seed), 107);
                     float2 delta = field - center;
                     delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
