@@ -308,8 +308,12 @@ Shader "PixelEngine/Starfield Bake"
                 float wash = ValueNoise(washUv + 3.7, washCount, 8);
                 float washFine = ValueNoise(washUv * 2.0 + 9.1, max(washCount * 2.0, 2.0), 9);
                 float washTone = (wash - 0.5) * 0.7 + (washFine - 0.5) * 0.3;
-                float gradientTone = Bands(saturate(0.5 - centered.y / fieldDims.y
-                    + washTone * _SkyWashWarp / fieldDims.y), _GradientBands);
+                // The tone is not clamped: saturating it before the band step flattened every row
+                // the wash pushed past an endpoint into one band, and a column read of a baked
+                // atlas found two 124-pixel plateaus at the sky's ends. Unclamped, the bands keep
+                // stepping to the edges and the sky reads as one field of steps.
+                float gradientTone = Bands(0.5 - centered.y / fieldDims.y
+                    + washTone * _SkyWashWarp / fieldDims.y, _GradientBands);
                 float3 color = lerp(_DeepTop.rgb, _DeepBottom.rgb, gradientTone);
                 float3 deepColor = color;
 
