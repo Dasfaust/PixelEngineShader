@@ -436,11 +436,19 @@ Shader "PixelEngine/Starfield Bake"
                 float tone = Bands(density, _NebulaBands);
                 color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4));
 
-                // The cavity core fill and the rim land on the band: the core pulls toward the
-                // ramp's pale stops where the pocket stands open, and the rim steps in warm
-                // ionization color where the pocket wall stands.
-                color = lerp(color, ramp[6], coreAcc * _CavityCore * lerp(1.0, 0.3, nadir));
-                color = lerp(color, _CavityRimColor.rgb, Bands(rimAcc * _CavityRim, 3.0) * lerp(1.0, 0.4, nadir));
+                // The cavity core reads as layered depth, not one flat fill: quantized contour
+                // steps pull toward two ramp stops with a squared second step, and the density
+                // field modulates the fill so no residual blob survives. The wall gains a dim
+                // outer step between the gas and the rim, so the edge reads in three tones
+                // instead of two, and the rim itself steps in five.
+                float coreMod = 0.7 + 0.6 * detail;
+                float coreQ = floor(coreAcc * 3.0) / 3.0;
+                color = lerp(color, ramp[5], coreQ * _CavityCore * 0.6 * coreMod * lerp(1.0, 0.3, nadir));
+                color = lerp(color, ramp[6], coreQ * coreQ * _CavityCore * 0.6 * coreMod * lerp(1.0, 0.3, nadir));
+                float rimQ = Bands(rimAcc * _CavityRim, 5.0);
+                float haloQ = Bands(rimAcc * rimAcc * _CavityRim * 0.5, 2.0);
+                color = lerp(color, _CavityRimColor.rgb, rimQ * lerp(1.0, 0.4, nadir));
+                color = lerp(color, _CavityRimColor.rgb * 0.6, haloQ * lerp(1.0, 0.4, nadir));
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 float3 stars = StarLayer(field, 22.0, 1.0, 0.40, 0);
