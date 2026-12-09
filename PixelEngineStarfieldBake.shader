@@ -94,11 +94,11 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Cosmic features)]
         _SecondaryTint("Secondary cloud tint", Color) = (0.878, 0.455, 0.22, 1)
         _SecondaryCloud("Secondary cloud weight", Range(0, 1)) = 0.7
-        _CloudCount("Secondary clouds", Range(0, 3)) = 2
+        _CloudCount("Secondary clouds", Range(0, 12)) = 2
         _ClusterCount("Open clusters", Range(0, 6)) = 1
         _ClusterBoost("Cluster star boost", Range(0, 2)) = 0.8
-        _HeroCount("Hero beacon stars", Range(0, 14)) = 3
-        _GalaxyCount("Distant galaxies", Range(0, 4)) = 1
+        _HeroCount("Hero beacon stars", Range(0, 40)) = 3
+        _GalaxyCount("Distant galaxies", Range(0, 6)) = 1
         _GalaxyCore("Galaxy core", Color) = (0.976, 0.918, 0.812, 1)
         _GalaxyHalo("Galaxy halo", Color) = (0.396, 0.451, 0.573, 1)
 
@@ -553,18 +553,23 @@ Shader "PixelEngine/Starfield Bake"
                 // on the strip, so a view catches one often enough to read.
                 int cloudCount = (int)_CloudCount;
                 float2 cloudNoiseCount = CountFor(0.03);
-                for (int ci = 0; ci < 3; ++ci)
+                for (int ci = 0; ci < 12; ++ci)
                 {
                     if (ci >= cloudCount)
                     {
                         break;
                     }
 
-                    float2 cloudCenter = float2(Hash01(int2(ci, _Seed), 91) * _FieldDims.x,
-                        (0.35 + 0.30 * Hash01(int2(ci, _Seed), 93)) * _FieldDims.y);
+                    // The clouds sit mostly off the band, above and below it, filling the empty
+                    // sky with a thin faint layer instead of competing with the nebula.
+                    float yRoll = Hash01(int2(ci, _Seed), 93);
+                    float cy = (yRoll < 0.375) ? (0.06 + 0.24 * Hash01(int2(ci, _Seed), 95))
+                        : ((yRoll < 0.75) ? (0.72 + 0.24 * Hash01(int2(ci, _Seed), 95))
+                        : (0.35 + 0.30 * Hash01(int2(ci, _Seed), 95)));
+                    float2 cloudCenter = float2(Hash01(int2(ci, _Seed), 91) * _FieldDims.x, cy * _FieldDims.y);
                     float2 cloudDelta = field - cloudCenter;
                     cloudDelta.x -= round(cloudDelta.x / _FieldDims.x) * _FieldDims.x;
-                    float cloudD = length(cloudDelta) / (90.0 + 60.0 * Hash01(int2(ci, _Seed), 97));
+                    float cloudD = length(cloudDelta) / (120.0 + 80.0 * Hash01(int2(ci, _Seed), 97));
                     float cloudMask = 1.0 - smoothstep(0.4, 1.0, cloudD);
                     cloudMask *= cloudMask;
                     cloudMask *= saturate(ValueNoise(field * (cloudNoiseCount / _FieldDims) + 5.0 + float(ci * 7.0), cloudNoiseCount, 21) * 1.6 - 0.3);
@@ -573,7 +578,7 @@ Shader "PixelEngine/Starfield Bake"
 
                 // BG11c: hero beacon stars, sparse bright dots with a four-point cross flare.
                 int heroCount = (int)_HeroCount;
-                for (int k = 0; k < 14; ++k)
+                for (int k = 0; k < 40; ++k)
                 {
                     if (k >= heroCount)
                     {
@@ -599,7 +604,7 @@ Shader "PixelEngine/Starfield Bake"
                 // BG11c: distant pixel galaxies away from the nebula spine: a bright core, two-arm
                 // spiral modulation, and a quantized outer halo.
                 int galaxyCount = (int)_GalaxyCount;
-                for (int g = 0; g < 4; ++g)
+                for (int g = 0; g < 6; ++g)
                 {
                     if (g >= galaxyCount)
                     {
