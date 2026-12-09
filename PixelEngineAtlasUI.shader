@@ -49,14 +49,12 @@ Shader "PixelEngine/Atlas UI Sample"
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
 
-            // The uv region the screen reads, written by the drawing component next
-            // to the RawImage's uvRect. A zero size means no writer, and the box
-            // then answers the whole texture.
-            float4 _RegionRect;
-
             CBUFFER_START(UnityPerMaterial)
                 float4 _MainTex_ST;
                 float4 _MainTex_TexelSize;
+                // The uv region the screen reads, written by the drawing component
+                // next to the RawImage's uvRect. A zero size means no writer, and
+                // the box then answers the whole texture.
                 float4 _RegionRect;
                 float4 _ClipRect;
                 float4 _ClipRectMin;
