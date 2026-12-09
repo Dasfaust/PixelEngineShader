@@ -482,7 +482,10 @@ Shader "PixelEngine/Starfield Bake"
                 float valley = (1.0 - wallFil) * rimAcc * wallEdge;
                 color = lerp(color, color * 0.45, valley * 0.9);
                 color = lerp(color, wallColor, wallFil * _CavityRim * wallEdge * lerp(1.0, 0.4, nadir));
-                float bubble = coreAcc * _CavityCore * 0.35;
+                // The bubble yields to any ring that crosses it: where another pocket's wall
+                // stands, the bubble's fill holds off, so a crossing reads as one ring over dust
+                // instead of a gas cloud spilling through a wall.
+                float bubble = coreAcc * _CavityCore * 0.35 * (1.0 - rimAcc);
                 float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
                 color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
 
