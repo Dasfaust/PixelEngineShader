@@ -386,6 +386,7 @@ Shader "PixelEngine/Starfield Bake"
                 // soft haze.
                 float coreAcc = 0.0;
                 float rimAcc = 0.0;
+                float pocketMask = 0.0;
                 int cavityCount = (int)_CavityCount;
                 float2 wobbleCount = CountFor(0.02);
                 float nadir = 1.0 - step(0.001, _StarStrength);
@@ -406,8 +407,17 @@ Shader "PixelEngine/Starfield Bake"
                     float wobble = (ValueNoise(field * (wobbleCount / _FieldDims) + float2(c * 3.1, 1.7), wobbleCount, 40 + c) - 0.5) * _CavityWobble;
                     float dist = length(delta) / radius + wobble;
                     coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.75, dist));
-                    rimAcc = max(rimAcc, saturate(1.0 - abs(dist - 1.0) / rimWidth));
+                    // The ring stands out from the bubble at 1.25 radii, and the pocket mask
+                    // fades out at 0.85, so the dust backing shows in a buffer between where the
+                    // nebula stops and where the ring begins.
+                    pocketMask = max(pocketMask, 1.0 - smoothstep(0.45, 0.85, dist));
+                    rimAcc = max(rimAcc, saturate(1.0 - abs(dist - 1.25) / rimWidth));
                 }
+
+                // Where the pocket stands, the nebula stops behind it: the exclusion kills the
+                // nebula's color inside the pocket and at its wall, and the pocket draws its own
+                // filament ring and gas bubble in the nebula's language instead.
+                float exclusion = max(pocketMask, rimAcc);
 
                 float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
                 float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
@@ -437,18 +447,18 @@ Shader "PixelEngine/Starfield Bake"
                 int nextStop = min(stop + 1, 7);
                 float3 nebula = lerp(ramp[stop], ramp[nextStop], stopFrac);
                 float tone = Bands(density, _NebulaBands);
-                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4));
+                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4) * (1.0 - exclusion));
 
-                // The wall reads as an ionization rim tied to the band's own brightness: its
-                // weight scales with the local density, so the pocket joins the nebula's
-                // bright-to-dark flow instead of sitting on it. The pocket's interior carries no
-                // fill of its own; the carved gas and the dust backing that shows through carry
-                // the tone, the way the band carries it everywhere else.
-                float rimQ = Bands(rimAcc * _CavityRim * 0.6, 5.0);
-                float haloQ = Bands(rimAcc * rimAcc * _CavityRim * 0.35, 2.0);
-                float rimFlow = 0.4 + 0.6 * detail;
-                color = lerp(color, _CavityRimColor.rgb, rimQ * rimFlow * lerp(1.0, 0.4, nadir));
-                color = lerp(color, _CavityRimColor.rgb * 0.5, haloQ * rimFlow * lerp(1.0, 0.4, nadir));
+                // The wall draws the nebula's own filament language in a ring: the ridged detail
+                // field picks where the ring burns bright and where the dust backing shows
+                // through, quantized so the ring steps like the band. The center carries a gas
+                // bubble, dimmer than the band's brightest filaments and tinted by the rim color,
+                // so the pocket reads as a bubble in the band rather than a hole punched in it.
+                float wallFil = Bands(rimAcc * (0.35 + 0.65 * detail), 4.0);
+                color = lerp(color, ramp[4], wallFil * _CavityRim * lerp(1.0, 0.4, nadir));
+                float bubble = coreAcc * _CavityCore * 0.35;
+                float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
+                color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 float3 stars = StarLayer(field, 22.0, 1.0, 0.40, 0);
