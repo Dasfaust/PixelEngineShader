@@ -87,6 +87,7 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
+        _DebugView("Debug view (0 = the picture)", Range(0, 6)) = 0
     }
 
     SubShader
@@ -155,6 +156,7 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _StarWarm;
                 float _Exposure;
                 float _PaletteBands;
+                float _DebugView;
             CBUFFER_END
 
             struct Attributes
@@ -307,6 +309,7 @@ Shader "PixelEngine/Starfield Bake"
                 float gradientTone = Bands(saturate(0.5 - centered.y / fieldDims.y
                     + washTone * _SkyWashWarp / fieldDims.y), _GradientBands);
                 float3 color = lerp(_DeepTop.rgb, _DeepBottom.rgb, gradientTone);
+                float3 deepColor = color;
 
                 // Nebula spine: a great-circle wave, the strip fraction's sine, so the band's center
                 // line wraps at the strip width. The phase knob shifts the wave, and the second
@@ -375,12 +378,33 @@ Shader "PixelEngine/Starfield Bake"
 
                 color += stars * _StarStrength;
 
+                // The debug views answer one intermediate as color, so a probe reads the picture's
+                // own stages instead of guessing at them: 1 the gradient tone, 2 the band mask, 3
+                // the density, 4 the coverage tone, 5 the star sum, 6 the deep-space color before
+                // the nebula and the dust touch it. Zero answers the picture whole.
+                if (_DebugView > 0.5)
+                {
+                    float3 view = float3(0.0, 0.0, 0.0);
+                    if (_DebugView < 1.5) { view = float3(gradientTone, gradientTone, gradientTone); }
+                    else if (_DebugView < 2.5) { view = float3(bandMask, bandMask, bandMask); }
+                    else if (_DebugView < 3.5) { view = float3(density, density, density); }
+                    else if (_DebugView < 4.5) { view = float3(tone, tone, tone); }
+                    else if (_DebugView < 5.5) { view = saturate(stars); }
+                    else if (_DebugView < 6.5) { view = deepColor; }
+                    return float4(view, 1.0);
+                }
+
                 color = saturate(color) * _Exposure;
 
                 // Off by default: a final posterize snaps the summed result onto a coarse palette.
+                // It runs in encoded space: in linear space the deep-space tones sit near 0.01,
+                // and a floor over coarse band steps zeroes every tone below one step, which
+                // blacked out the whole sky on the seeds that drew a posterize count.
                 if (_PaletteBands > 0.5)
                 {
-                    color = Bands(color, _PaletteBands);
+                    float3 encoded = pow(saturate(color), 1.0 / 2.2);
+                    encoded = Bands(encoded, _PaletteBands);
+                    color = pow(encoded, 2.2);
                 }
 
                 return float4(color, 1.0);
