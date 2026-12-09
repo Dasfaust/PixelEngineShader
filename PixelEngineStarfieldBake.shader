@@ -460,7 +460,13 @@ Shader "PixelEngine/Starfield Bake"
                 // edge and out at the outer one, so the boundary reads as a blend instead of a cut,
                 // and the brightest ridges tip into the next ramp stop so the ring carries light.
                 float wallEdge = smoothstep(0.05, 0.4, rimAcc);
-                float3 wallColor = lerp(ramp[4], ramp[5], smoothstep(0.55, 0.85, detail));
+                // Brighter highs and darker lows inside the family hue: the ridge runs from a mid
+                // stop to a bright stop as the density field rises, and the valleys darken below
+                // the dust backing. The pale stops stay out of the ring: a tip into them read as a
+                // hue change, red to yellow, rather than as light.
+                float3 wallColor = lerp(ramp[3], ramp[5], smoothstep(0.35, 0.8, detail));
+                float valley = (1.0 - wallFil) * rimAcc * wallEdge;
+                color = lerp(color, color * 0.45, valley * 0.9);
                 color = lerp(color, wallColor, wallFil * _CavityRim * wallEdge * lerp(1.0, 0.4, nadir));
                 float bubble = coreAcc * _CavityCore * 0.35;
                 float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
