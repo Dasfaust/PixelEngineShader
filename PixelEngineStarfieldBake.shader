@@ -63,6 +63,7 @@ Shader "PixelEngine/Starfield Bake"
         _NebulaContrast("Detail contrast", Range(0.5, 6)) = 2.6
         _NebulaBands("Density bands", Range(2, 32)) = 6
         _NebulaCover("Coverage", Range(0, 1)) = 0.85
+        _EdgeBlend("Edge blend into the sky", Range(0, 1)) = 0.4
         _NebulaRamp0("Ramp stop 0 (dense edge)", Color) = (0.231, 0.078, 0.263, 1)
         _NebulaRamp1("Ramp stop 1", Color) = (0.384, 0.141, 0.380, 1)
         _NebulaRamp2("Ramp stop 2", Color) = (0.576, 0.220, 0.561, 1)
@@ -136,6 +137,7 @@ Shader "PixelEngine/Starfield Bake"
                 float _NebulaContrast;
                 float _NebulaBands;
                 float _NebulaCover;
+                float _EdgeBlend;
                 float4 _NebulaRamp0;
                 float4 _NebulaRamp1;
                 float4 _NebulaRamp2;
@@ -306,8 +308,12 @@ Shader "PixelEngine/Starfield Bake"
                 float wash = ValueNoise(washUv + 3.7, washCount, 8);
                 float washFine = ValueNoise(washUv * 2.0 + 9.1, max(washCount * 2.0, 2.0), 9);
                 float washTone = (wash - 0.5) * 0.7 + (washFine - 0.5) * 0.3;
-                float gradientTone = Bands(saturate(0.5 - centered.y / fieldDims.y
-                    + washTone * _SkyWashWarp / fieldDims.y), _GradientBands);
+                // The tone is not clamped: saturating it before the band step flattened every row
+                // the wash pushed past an endpoint into one band, and a column read of a baked
+                // atlas found two 124-pixel plateaus at the sky's ends. Unclamped, the bands keep
+                // stepping to the edges and the sky reads as one field of steps.
+                float gradientTone = Bands(0.5 - centered.y / fieldDims.y
+                    + washTone * _SkyWashWarp / fieldDims.y, _GradientBands);
                 float3 color = lerp(_DeepTop.rgb, _DeepBottom.rgb, gradientTone);
                 float3 deepColor = color;
 
@@ -344,6 +350,13 @@ Shader "PixelEngine/Starfield Bake"
                 ramp[6] = _NebulaRamp6.rgb;
                 ramp[7] = _NebulaRamp7.rgb;
 
+                // The band's edge blends into the sky: a wide skirt of the ramp's edge color,
+                // quantized to two steps, so the boundary reads as a falloff instead of a cut.
+                // A picture read called the band edges too contrast-y against the sky.
+                float skirt = saturate(1.0 - abs(across) / max(bandWidth * 2.6, 1.0));
+                skirt = skirt * skirt * (3.0 - 2.0 * skirt);
+                color = lerp(color, ramp[0], Bands(skirt * _EdgeBlend, 2.0));
+
                 float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
 
@@ -352,9 +365,16 @@ Shader "PixelEngine/Starfield Bake"
                 // before the density drops to deep space. Its lattice reads the field's own
                 // periodic coordinates, so the lane wraps at the strip width instead of diverging
                 // across the seam.
-                float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale, _NebulaRidgeMix);
-                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.0 - 1.0) * bandMask;
-                color = lerp(color, _DustTint.rgb, saturate(lane * _LaneDepth));
+                float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
+                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
+
+                // The lane reads as occlusion: the color beneath it, darkened less and carrying a
+                // brightened umber, so the dust reads as a warm brown pillar at a readable weight.
+                // A gamut read called the dust missing or too thin on most seeds: the ridge crest
+                // was narrow, the silhouette too dark against dark pockets, and the umber too shy.
+                float dust = saturate(lane * _LaneDepth);
+                float3 silhouette = lerp(color * 0.45, _DustTint.rgb, 0.7);
+                color = lerp(color, silhouette, dust);
 
                 float density = saturate(detail * bandMask - lane * _LaneDepth);
 
