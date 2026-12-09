@@ -91,6 +91,16 @@ Shader "PixelEngine/Starfield Bake"
         _StarCool("Cool star color", Color) = (0.62, 0.86, 1, 1)
         _StarWarm("Warm star color", Color) = (1, 0.92, 0.8, 1)
 
+        [Header(Cosmic features)]
+        _SecondaryTint("Secondary cloud tint", Color) = (0.878, 0.455, 0.22, 1)
+        _SecondaryCloud("Secondary cloud weight", Range(0, 1)) = 0.7
+        _ClusterCount("Open clusters", Range(0, 2)) = 1
+        _ClusterBoost("Cluster star boost", Range(0, 2)) = 0.8
+        _HeroCount("Hero beacon stars", Range(0, 6)) = 3
+        _GalaxyCount("Distant galaxies", Range(0, 2)) = 1
+        _GalaxyCore("Galaxy core", Color) = (0.976, 0.918, 0.812, 1)
+        _GalaxyHalo("Galaxy halo", Color) = (0.396, 0.451, 0.573, 1)
+
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
@@ -168,6 +178,14 @@ Shader "PixelEngine/Starfield Bake"
                 float _StarBands;
                 float4 _StarCool;
                 float4 _StarWarm;
+                float4 _SecondaryTint;
+                float _SecondaryCloud;
+                float _ClusterCount;
+                float _ClusterBoost;
+                float _HeroCount;
+                float _GalaxyCount;
+                float4 _GalaxyCore;
+                float4 _GalaxyHalo;
                 float _Exposure;
                 float _PaletteBands;
                 float _DebugView;
@@ -500,12 +518,100 @@ Shader "PixelEngine/Starfield Bake"
                 float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
                 color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
 
+                // BG11c: open star clusters. One or two soft pockets where the star layers run
+                // denser and brighter, so rotating the strip reveals crowded regions between the
+                // quiet ones.
+                float clusterBoost = 0.0;
+                int clusterCount = (int)_ClusterCount;
+                for (int c = 0; c < 2; ++c)
+                {
+                    if (c >= clusterCount)
+                    {
+                        break;
+                    }
+
+                    float2 center = float2(Hash01(int2(c, _Seed), 101) * _FieldDims.x,
+                        (0.30 + 0.40 * Hash01(int2(c, _Seed), 103)) * _FieldDims.y);
+                    float radius = 60.0 + 60.0 * Hash01(int2(c, _Seed), 107);
+                    float2 delta = field - center;
+                    delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
+                    float clusterD = length(delta) / radius;
+                    clusterBoost = max(clusterBoost, 1.0 - smoothstep(0.4, 1.0, clusterD));
+                }
+
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
-                float3 stars = StarLayer(field, 22.0, 1.0, 0.40, 0);
-                stars += StarLayer(field, 18.0, 0.8, 0.65, 1);
-                stars += StarLayer(field, 15.0, 0.55, 1.0, 2);
+                float3 stars = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost), 0.40 * (1.0 + 0.5 * clusterBoost), 0);
+                stars += StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost), 0.65 * (1.0 + 0.5 * clusterBoost), 1);
+                stars += StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost), 1.0 * (1.0 + 0.5 * clusterBoost), 2);
 
                 color += stars * _StarStrength;
+
+                // BG11c: a secondary emission cloud at its own azimuth, so rotating 360 degrees
+                // reveals distinct cosmic regions rather than one continuous belt.
+                float2 cloudCenter = float2(Hash01(int2(_Seed, 0), 91) * _FieldDims.x,
+                    (0.35 + 0.30 * Hash01(int2(_Seed, 0), 93)) * _FieldDims.y);
+                float2 cloudDelta = field - cloudCenter;
+                cloudDelta.x -= round(cloudDelta.x / _FieldDims.x) * _FieldDims.x;
+                float cloudD = length(cloudDelta) / (70.0 + 50.0 * Hash01(int2(_Seed, 0), 97));
+                float cloudMask = 1.0 - smoothstep(0.4, 1.0, cloudD);
+                cloudMask *= cloudMask;
+                float2 cloudCount = CountFor(0.03);
+                cloudMask *= saturate(ValueNoise(field * (cloudCount / _FieldDims) + 5.0, cloudCount, 21) * 1.6 - 0.3);
+                color = lerp(color, _SecondaryTint.rgb, cloudMask * _SecondaryCloud);
+
+                // BG11c: hero beacon stars, sparse bright dots with a four-point cross flare.
+                int heroCount = (int)_HeroCount;
+                for (int k = 0; k < 6; ++k)
+                {
+                    if (k >= heroCount)
+                    {
+                        break;
+                    }
+
+                    float2 pos = float2(Hash01(int2(k, _Seed), 111) * _FieldDims.x,
+                        (0.15 + 0.70 * Hash01(int2(k, _Seed), 113)) * _FieldDims.y);
+                    float2 delta = field - pos;
+                    delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
+                    float d = length(delta);
+                    float core = saturate((2.0 - d) * 2.0);
+                    float armLen = 4.0 + 3.0 * Hash01(int2(k, _Seed), 117);
+                    float crossMask = max(
+                        saturate((0.75 - abs(delta.y)) * 2.0) * saturate((armLen - abs(delta.x)) * 0.5),
+                        saturate((0.75 - abs(delta.x)) * 2.0) * saturate((armLen - abs(delta.y)) * 0.5));
+                    float roll = Hash01(int2(k, _Seed), 119);
+                    float3 beacon = lerp(_StarCool.rgb, _StarWarm.rgb, step(0.5, frac(roll * 13.0)));
+                    float light = Bands(core + crossMask * 0.7, _StarBands);
+                    color += beacon * light * _StarStrength;
+                }
+
+                // BG11c: distant pixel galaxies away from the nebula spine: a bright core, two-arm
+                // spiral modulation, and a quantized outer halo.
+                int galaxyCount = (int)_GalaxyCount;
+                for (int g = 0; g < 2; ++g)
+                {
+                    if (g >= galaxyCount)
+                    {
+                        break;
+                    }
+
+                    float yRoll = Hash01(int2(g, _Seed), 123);
+                    float gy = (yRoll < 0.5) ? (0.08 + 0.20 * yRoll * 2.0) : (0.75 + 0.20 * (yRoll - 0.5) * 2.0);
+                    float2 pos = float2(Hash01(int2(g, _Seed), 121) * _FieldDims.x, gy * _FieldDims.y);
+                    float radius = 10.0 + 6.0 * Hash01(int2(g, _Seed), 127);
+                    float tilt = Hash01(int2(g, _Seed), 129) * 3.14159;
+                    float2 delta = field - pos;
+                    delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
+                    float2 rot = float2(delta.x * cos(tilt) - delta.y * sin(tilt),
+                        delta.x * sin(tilt) + delta.y * cos(tilt));
+                    float t = length(rot / float2(1.0, 1.6)) / radius;
+                    float core = saturate((0.35 - t) * 3.0);
+                    float angle = atan2(rot.y, rot.x);
+                    float arms = 0.5 + 0.5 * sin(2.0 * angle + t * 6.0);
+                    float halo = Bands(saturate((1.0 - t) * 1.2), 3.0);
+                    float3 galaxy = _GalaxyCore.rgb * Bands(core, _StarBands)
+                        + _GalaxyHalo.rgb * halo * arms * 0.5;
+                    color += galaxy * _StarStrength;
+                }
 
                 // The debug views answer one intermediate as color, so a probe reads the picture's
                 // own stages instead of guessing at them: 1 the gradient tone, 2 the band mask, 3
