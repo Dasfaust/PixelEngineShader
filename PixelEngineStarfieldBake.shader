@@ -491,7 +491,7 @@ Shader "PixelEngine/Starfield Bake"
                 // The dust coverage extends onto the ring: the lane's ridged silhouettes, the same
                 // field the band's dust reads, run across the ring band, so the ring reads as
                 // dust-covered rock with the ionization glow between the ridges.
-                float ringDust = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.1) * rimAcc;
+                float ringDust = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 0.88) * rimAcc;
                 color = lerp(color, silhouette, ringDust * 0.65 * lerp(1.0, 0.5, nadir));
                 // The bubble yields to any ring that crosses it: where another pocket's wall
                 // stands, the bubble's fill holds off, so a crossing reads as one ring over dust
