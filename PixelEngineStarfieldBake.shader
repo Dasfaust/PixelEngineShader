@@ -63,6 +63,7 @@ Shader "PixelEngine/Starfield Bake"
         _NebulaContrast("Detail contrast", Range(0.5, 6)) = 2.6
         _NebulaBands("Density bands", Range(2, 32)) = 6
         _NebulaCover("Coverage", Range(0, 1)) = 0.85
+        _EdgeBlend("Edge blend into the sky", Range(0, 1)) = 0.4
         _NebulaRamp0("Ramp stop 0 (dense edge)", Color) = (0.231, 0.078, 0.263, 1)
         _NebulaRamp1("Ramp stop 1", Color) = (0.384, 0.141, 0.380, 1)
         _NebulaRamp2("Ramp stop 2", Color) = (0.576, 0.220, 0.561, 1)
@@ -136,6 +137,7 @@ Shader "PixelEngine/Starfield Bake"
                 float _NebulaContrast;
                 float _NebulaBands;
                 float _NebulaCover;
+                float _EdgeBlend;
                 float4 _NebulaRamp0;
                 float4 _NebulaRamp1;
                 float4 _NebulaRamp2;
@@ -343,6 +345,13 @@ Shader "PixelEngine/Starfield Bake"
                 ramp[5] = _NebulaRamp5.rgb;
                 ramp[6] = _NebulaRamp6.rgb;
                 ramp[7] = _NebulaRamp7.rgb;
+
+                // The band's edge blends into the sky: a wide skirt of the ramp's edge color,
+                // quantized to two steps, so the boundary reads as a falloff instead of a cut.
+                // A picture read called the band edges too contrast-y against the sky.
+                float skirt = saturate(1.0 - abs(across) / max(bandWidth * 2.6, 1.0));
+                skirt = skirt * skirt * (3.0 - 2.0 * skirt);
+                color = lerp(color, ramp[0], Bands(skirt * _EdgeBlend, 2.0));
 
                 float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
