@@ -456,7 +456,12 @@ Shader "PixelEngine/Starfield Bake"
                 // bubble, dimmer than the band's brightest filaments and tinted by the rim color,
                 // so the pocket reads as a bubble in the band rather than a hole punched in it.
                 float wallFil = Bands(rimAcc * (0.35 + 0.65 * detail), 4.0);
-                color = lerp(color, ramp[4], wallFil * _CavityRim * lerp(1.0, 0.4, nadir));
+                // The ring melts into its neighborhood: its weight eases in from the band's inner
+                // edge and out at the outer one, so the boundary reads as a blend instead of a cut,
+                // and the brightest ridges tip into the next ramp stop so the ring carries light.
+                float wallEdge = smoothstep(0.05, 0.4, rimAcc);
+                float3 wallColor = lerp(ramp[4], ramp[5], smoothstep(0.55, 0.85, detail));
+                color = lerp(color, wallColor, wallFil * _CavityRim * wallEdge * lerp(1.0, 0.4, nadir));
                 float bubble = coreAcc * _CavityCore * 0.35;
                 float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
                 color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
