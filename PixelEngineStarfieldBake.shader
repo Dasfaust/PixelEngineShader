@@ -92,9 +92,11 @@ Shader "PixelEngine/Starfield Bake"
         _StarWarm("Warm star color", Color) = (1, 0.92, 0.8, 1)
 
         [Header(Cosmic features)]
-        _SecondaryTint("Secondary cloud tint", Color) = (0.878, 0.455, 0.22, 1)
-        _SecondaryCloud("Secondary cloud weight", Range(0, 1)) = 0.7
-        _CloudCount("Secondary clouds", Range(0, 12)) = 2
+        _SecondaryTint("Secondary veil tint A", Color) = (0.769, 0.141, 0.188, 1)
+        _SecondaryTintB("Secondary veil tint B", Color) = (0.576, 0.220, 0.561, 1)
+        _SecondaryTintC("Secondary veil tint C", Color) = (0.961, 0.333, 0.365, 1)
+        _SecondaryCloud("Secondary veil weight", Range(0, 1)) = 0.7
+        _SecondaryBandThin("Veil thinning inside the band", Range(0, 1)) = 0.8
         _ClusterCount("Open clusters", Range(0, 6)) = 1
         _ClusterBoost("Cluster star boost", Range(0, 2)) = 0.8
         _HeroCount("Hero beacon stars", Range(0, 40)) = 3
@@ -180,8 +182,10 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _StarCool;
                 float4 _StarWarm;
                 float4 _SecondaryTint;
+                float4 _SecondaryTintB;
+                float4 _SecondaryTintC;
                 float _SecondaryCloud;
-                float _CloudCount;
+                float _SecondaryBandThin;
                 float _ClusterCount;
                 float _ClusterBoost;
                 float _HeroCount;
@@ -580,32 +584,18 @@ Shader "PixelEngine/Starfield Bake"
                     galaxyBoost = max(galaxyBoost, 1.0 - smoothstep(0.4, 1.2, t));
                 }
 
-                float cloudOcc = 0.0;
-                float cloudM[12];
-                int cloudCount = (int)_CloudCount;
-                float2 cloudNoiseCount = CountFor(0.03);
-                for (int ci = 0; ci < 12; ++ci)
-                {
-                    if (ci >= cloudCount)
-                    {
-                        break;
-                    }
-
-                    float yRoll = Hash01(int2(ci, _Seed), 93);
-                    float cy = (yRoll < 0.375) ? (0.06 + 0.24 * Hash01(int2(ci, _Seed), 95))
-                        : ((yRoll < 0.75) ? (0.72 + 0.24 * Hash01(int2(ci, _Seed), 95))
-                        : (0.35 + 0.30 * Hash01(int2(ci, _Seed), 95)));
-                    float2 cloudCenter = float2(Hash01(int2(ci, _Seed), 91) * _FieldDims.x, cy * _FieldDims.y);
-                    float2 cloudDelta = field - cloudCenter;
-                    cloudDelta.x -= round(cloudDelta.x / _FieldDims.x) * _FieldDims.x;
-                    float cloudD = length(cloudDelta) / (120.0 + 80.0 * Hash01(int2(ci, _Seed), 97));
-                    float cloudMask = 1.0 - smoothstep(0.4, 1.0, cloudD);
-                    cloudMask *= cloudMask;
-                    cloudMask *= saturate(ValueNoise(field * (cloudNoiseCount / _FieldDims) + 5.0 + float(ci * 7.0), cloudNoiseCount, 21) * 1.6 - 0.3);
-                    cloudM[ci] = cloudMask;
-                    cloudOcc = max(cloudOcc, cloudMask);
-                }
-                occluder = saturate(occluder + cloudOcc);
+                // BG11c-2: the secondary emission veil covers the whole strip like a dust layer:
+                // one soft noise veil, lower in density and softer than the band, thinned where the
+                // band stands, and its hue drifts across the sky between three seed tints. The veil
+                // still hides the stars beneath it, at the veil's own density.
+                float2 veilCount = CountFor(0.006);
+                float2 veilCountFine = CountFor(0.017);
+                float veilMass = ValueNoise(field * (veilCount / _FieldDims.xy) + 29.0, veilCount, 51);
+                float veilWisp = ValueNoise(field * (veilCountFine / _FieldDims.xy) + 7.3, veilCountFine, 52);
+                float veil = saturate(veilMass * 1.25 - 0.55);
+                veil *= 0.7 + 0.3 * veilWisp;
+                veil *= 1.0 - _SecondaryBandThin * bandMask;
+                occluder = saturate(occluder + veil * _SecondaryCloud);
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
@@ -616,18 +606,14 @@ Shader "PixelEngine/Starfield Bake"
 
                 color += stars * _StarStrength;
 
-                // BG11c: secondary emission clouds at their own azimuths, mostly off the band, so
-                // rotating 360 degrees reveals distinct cosmic regions; the masks read above hide
-                // the stars beneath them.
-                for (int ci = 0; ci < 12; ++ci)
-                {
-                    if (ci >= cloudCount)
-                    {
-                        break;
-                    }
-
-                    color = lerp(color, _SecondaryTint.rgb, cloudM[ci] * _SecondaryCloud);
-                }
+                // BG11c-2: the veil draws over the sky and the stars, soft and transparent, so the
+                // gas reads as a layer in front of the field instead of a patch pinned to it. The
+                // hue drift reads a second low-frequency noise, so one stretch of sky carries one
+                // tint and the next drifts to another.
+                float veilHue = ValueNoise(field * (veilCount / _FieldDims.xy) + 41.0, veilCount, 53);
+                float3 veilTint = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHue));
+                veilTint = lerp(veilTint, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
+                color = lerp(color, veilTint, veil * _SecondaryCloud);
 
                 // BG11c: hero beacon stars, sparse bright dots with a four-point cross flare.
                 int heroCount = (int)_HeroCount;
