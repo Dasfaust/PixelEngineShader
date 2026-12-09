@@ -407,11 +407,12 @@ Shader "PixelEngine/Starfield Bake"
                     float wobble = (ValueNoise(field * (wobbleCount / _FieldDims) + float2(c * 3.1, 1.7), wobbleCount, 40 + c) - 0.5) * _CavityWobble;
                     float dist = length(delta) / radius + wobble;
                     coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.75, dist));
-                    // The ring stands out from the bubble at 1.25 radii, and the pocket mask
-                    // fades out at 0.85, so the dust backing shows in a buffer between where the
-                    // nebula stops and where the ring begins.
-                    pocketMask = max(pocketMask, 1.0 - smoothstep(0.45, 0.85, dist));
-                    rimAcc = max(rimAcc, saturate(1.0 - abs(dist - 1.25) / rimWidth));
+                    // The pocket mask fades out at the ring's inner edge, 1.0 - rimWidth: the
+                    // nebula contracts where the ring begins, so the ring mingles with the band
+                    // at its outer edge instead of conflicting with it, and the dust shows in the
+                    // short gap between the bubble and the ring.
+                    pocketMask = max(pocketMask, 1.0 - smoothstep(0.45, 1.0 - rimWidth, dist));
+                    rimAcc = max(rimAcc, saturate(1.0 - abs(dist - 1.0) / rimWidth));
                 }
 
                 // Where the pocket stands, the nebula stops behind it: the exclusion kills the
