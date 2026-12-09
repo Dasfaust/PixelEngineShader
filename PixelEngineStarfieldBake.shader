@@ -386,6 +386,7 @@ Shader "PixelEngine/Starfield Bake"
                 // soft haze.
                 float coreAcc = 0.0;
                 float rimAcc = 0.0;
+                float ringT = 0.0;
                 float pocketMask = 0.0;
                 int cavityCount = (int)_CavityCount;
                 float2 wobbleCount = CountFor(0.02);
@@ -412,7 +413,12 @@ Shader "PixelEngine/Starfield Bake"
                     // step beyond the ring instead of under it, so the ring reads in cleared space
                     // and the band stays out of the pocket's noise.
                     pocketMask = max(pocketMask, 1.0 - smoothstep(1.0 + rimWidth, 1.25 + rimWidth, dist));
-                    rimAcc = max(rimAcc, saturate(1.0 - abs(dist - 1.0) / rimWidth));
+                    float rimThis = saturate(1.0 - abs(dist - 1.0) / rimWidth);
+                    if (rimThis > rimAcc)
+                    {
+                        rimAcc = rimThis;
+                        ringT = saturate((dist - (1.0 - rimWidth)) / (2.0 * rimWidth));
+                    }
                 }
 
                 // Where the pocket stands, the nebula stops behind it: the exclusion kills the
@@ -464,7 +470,11 @@ Shader "PixelEngine/Starfield Bake"
                 // stop to a bright stop as the density field rises, and the valleys darken below
                 // the dust backing. The pale stops stay out of the ring: a tip into them read as a
                 // hue change, red to yellow, rather than as light.
-                float3 wallColor = lerp(ramp[3], ramp[5], smoothstep(0.35, 0.8, detail));
+                // The ring glows across its width: bright at the inner edge where the pocket's
+                // light would strike it, falling to dark at the outer edge, with the density
+                // field's splotches riding on top of the radial fall.
+                float ringGlow = lerp(1.25, 0.55, smoothstep(0.1, 1.0, ringT));
+                float3 wallColor = lerp(ramp[3], ramp[5], smoothstep(0.35, 0.8, detail)) * ringGlow;
                 float valley = (1.0 - wallFil) * rimAcc * wallEdge;
                 color = lerp(color, color * 0.45, valley * 0.9);
                 color = lerp(color, wallColor, wallFil * _CavityRim * wallEdge * lerp(1.0, 0.4, nadir));
