@@ -85,9 +85,9 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Stars)]
         _StarStrength("Star strength", Range(0, 1)) = 1
         _StarDensity("Star density", Range(0, 1)) = 0.8
-        _StarSize("Star size (field pixels)", Range(0.1, 3)) = 0.65
-        _StarSizeSpread("Largest star (x size)", Range(1, 4)) = 2.4
-        _StarBands("Brightness bands", Range(2, 16)) = 5
+        _StarSizeSteps("Star size steps (1px, then 3, 5, ...)", Range(2, 6)) = 3
+        _StarEdgeDark("Outer band fade", Range(0, 1)) = 0.45
+        _HeroFraction("Hero star fraction", Range(0, 1)) = 0.25
         _StarCool("Cool star color", Color) = (0.62, 0.86, 1, 1)
         _StarWarm("Warm star color", Color) = (1, 0.92, 0.8, 1)
 
@@ -99,7 +99,6 @@ Shader "PixelEngine/Starfield Bake"
         _SecondaryBandThin("Veil thinning inside the band", Range(0, 1)) = 0.8
         _ClusterCount("Open clusters", Range(0, 6)) = 1
         _ClusterBoost("Cluster star boost", Range(0, 2)) = 0.8
-        _HeroCount("Hero beacon stars", Range(0, 40)) = 3
         _GalaxyCount("Distant galaxies", Range(0, 6)) = 1
         _GalaxyCore("Galaxy core", Color) = (0.976, 0.918, 0.812, 1)
         _GalaxyHalo("Galaxy halo", Color) = (0.396, 0.451, 0.573, 1)
@@ -176,9 +175,9 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _CavityRimColor;
                 float _StarStrength;
                 float _StarDensity;
-                float _StarSize;
-                float _StarSizeSpread;
-                float _StarBands;
+                float _StarSizeSteps;
+                float _StarEdgeDark;
+                float _HeroFraction;
                 float4 _StarCool;
                 float4 _StarWarm;
                 float4 _SecondaryTint;
@@ -188,7 +187,6 @@ Shader "PixelEngine/Starfield Bake"
                 float _SecondaryBandThin;
                 float _ClusterCount;
                 float _ClusterBoost;
-                float _HeroCount;
                 float _GalaxyCount;
                 float4 _GalaxyCore;
                 float4 _GalaxyHalo;
@@ -299,20 +297,33 @@ Shader "PixelEngine/Starfield Bake"
                 float roll = Hash01(lattice, salt);
                 float present = step(1.0 - _StarDensity * densityFactor, roll);
 
+                // Sizes step in odd pixels: one, three, five, and so on. The step count is the knob,
+                // and a one-step star is a single pixel with no band to fade.
                 float sizeRoll = saturate(frac(roll * 13.7) * 1.6 - 0.6);
-                float sizeFactor = 1.0 + (_StarSizeSpread - 1.0) * Bands(sizeRoll, 3.0);
-                float size = _StarSize * sizeFactor;
+                float sizeStep = min(floor(sizeRoll * _StarSizeSteps), _StarSizeSteps - 1.0);
+                float halfPx = sizeStep;
 
                 float2 center = float2(Hash01(lattice, salt + 7), Hash01(lattice, salt + 13));
-                float distance = length((inside - center) * cellSize);
-                // The falloff spans one field pixel, so a lit dot carries a core value and at most
-                // one dim neighbour: a dot never grows a soft halo around itself.
-                float light = saturate((size + 0.5 - distance) * 2.0);
-                light = Bands(light, _StarBands);
+                float2 delta = (inside - center) * cellSize;
+                float cheb = max(abs(delta.x), abs(delta.y));
+                float block = step(cheb, halfPx + 0.001);
 
-                float warmth = step(0.55, frac(roll * 13.0));
-                float3 tint = lerp(_StarCool.rgb, _StarWarm.rgb, warmth);
-                return tint * (light * present * brightness * sizeFactor);
+                // Each band of the block fades to a darker color: the core carries the tint and
+                // every ring outward steps toward _StarEdgeDark of it.
+                float fade = cheb / max(halfPx, 1.0);
+                float3 tint = lerp(_StarCool.rgb, _StarWarm.rgb, step(0.55, frac(roll * 13.0)));
+                float3 col = lerp(tint, tint * _StarEdgeDark, fade);
+
+                // Heroes: a fraction of the field carries the pointy bits, rolled per star so the
+                // heroes spread over the strip instead of clustering. The arms run past the block
+                // along both axes at the faded color, which reads as the pointy bits.
+                float hero = step(1.0 - _HeroFraction, Hash01(lattice, salt + 29));
+                float armLen = halfPx + 1.0 + Hash01(lattice, salt + 31);
+                float arm = hero * step(cheb, armLen) * (1.0 - block) *
+                    step(min(abs(delta.x), abs(delta.y)), 0.5);
+                col = lerp(col, tint * _StarEdgeDark, arm);
+
+                return col * (block + arm) * present * brightness;
             }
 
             Varyings vert(Attributes attributes)
@@ -615,31 +626,6 @@ Shader "PixelEngine/Starfield Bake"
                 veilTint = lerp(veilTint, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
                 color = lerp(color, veilTint, veil * _SecondaryCloud);
 
-                // BG11c: hero beacon stars, sparse bright dots with a four-point cross flare.
-                int heroCount = (int)_HeroCount;
-                for (int k = 0; k < 40; ++k)
-                {
-                    if (k >= heroCount)
-                    {
-                        break;
-                    }
-
-                    float2 pos = float2(Hash01(int2(k, _Seed), 111) * _FieldDims.x,
-                        (0.15 + 0.70 * Hash01(int2(k, _Seed), 113)) * _FieldDims.y);
-                    float2 delta = field - pos;
-                    delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
-                    float d = length(delta);
-                    float core = saturate((2.0 - d) * 2.0);
-                    float armLen = 4.0 + 3.0 * Hash01(int2(k, _Seed), 117);
-                    float crossMask = max(
-                        saturate((0.75 - abs(delta.y)) * 2.0) * saturate((armLen - abs(delta.x)) * 0.5),
-                        saturate((0.75 - abs(delta.x)) * 2.0) * saturate((armLen - abs(delta.y)) * 0.5));
-                    float roll = Hash01(int2(k, _Seed), 119);
-                    float3 beacon = lerp(_StarCool.rgb, _StarWarm.rgb, step(0.5, frac(roll * 13.0)));
-                    float light = Bands(core + crossMask * 0.7, _StarBands);
-                    color += beacon * light * _StarStrength;
-                }
-
                 // BG11c: distant pixel galaxies draw on top of the stars: a bright core, two-arm
                 // spiral modulation, and a quantized outer halo, away from the nebula spine.
                 for (int g = 0; g < 6; ++g)
@@ -658,7 +644,7 @@ Shader "PixelEngine/Starfield Bake"
                     float angle = atan2(rot.y, rot.x);
                     float arms = 0.5 + 0.5 * sin(2.0 * angle + t * 6.0);
                     float halo = Bands(saturate((1.0 - t) * 1.2), 3.0);
-                    float3 galaxy = _GalaxyCore.rgb * Bands(core, _StarBands)
+                    float3 galaxy = _GalaxyCore.rgb * Bands(core, 4.0)
                         + _GalaxyHalo.rgb * halo * arms * 0.5;
                     color += galaxy * _StarStrength;
                 }
