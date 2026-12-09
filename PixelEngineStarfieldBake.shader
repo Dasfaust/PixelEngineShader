@@ -722,9 +722,13 @@ Shader "PixelEngine/Starfield Bake"
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
-                float4 star0 = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (0.45 + 1.1 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
-                float4 star1 = StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (0.45 + 1.1 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
-                float4 star2 = StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (0.45 + 1.1 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                // The nebula band hides its stars: deep in the band the density falls to a tenth,
+                // and across the band edge, where the mask crosses half, it falls to seven
+                // tenths. Outside the band the factor is one and the sky keeps its rate.
+                float bandStarCut = 1.0 - 0.9 * bandMask * bandMask;
+                float4 star0 = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (0.45 + 1.1 * region) * bandStarCut, 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
+                float4 star1 = StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (0.45 + 1.1 * region) * bandStarCut, 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
+                float4 star2 = StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (0.45 + 1.1 * region) * bandStarCut, 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
                 // The spiral star pass: a fine lattice whose presence is gated by the arm crest, so
                 // stars trace each galaxy's arms and stand nowhere else. The general field above is
                 // untouched, which is how the clustering raises without raising the density.
