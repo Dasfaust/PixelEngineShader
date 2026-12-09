@@ -3,21 +3,31 @@
 
 // https://www.youtube.com/watch?v=d6tp43wZqps
 //
-// Snap to a texel center while a texel covers at least one pixel, and blend
-// across texels once a texel minifies below one pixel. The snap is a hard
-// step, so a crisp answer never depends on where a pixel center falls inside
-// its texel: an integer upscale stays crisp at every phase, and no ramp width
-// mixes a neighbour texel into a magnified pixel. The blend carries the
-// minified case, where a hard step would alias and crawl under a zoom.
+// Two answers with one gate at one texel per pixel. While a texel covers at
+// least one pixel, snap to the texel center with a hard step: the answer never
+// depends on where a pixel center falls inside its texel, so an integer
+// upscale stays crisp at every phase. Once a texel minifies below one pixel,
+// follow a continuous remap: its smoothstep bridges the floor jump, so the
+// mapping moves smoothly under a zoom and a minified background scales without
+// creeping or aliasing. The two answers are never mixed: a mix drifts at
+// sub-texel speed while the zoom moves, and that drift reads as creep.
 float2 BilinearPointSamplingUV(float2 uv, float4 texelSize)
 {
     // Texels one pixel spans: below one the texel is magnified, above one it is
-    // minified. This is the gate between snapping and blending, and it crosses
-    // one at exactly one texel per pixel.
+    // minified. The gate sits at one texel per pixel.
     float2 texelsPerPixel = max(fwidth(uv) * texelSize.zw, 1e-5);
-    float2 snapped = (floor(uv * texelSize.zw) + 0.5) * texelSize.xy;
-    float2 blend = saturate(texelsPerPixel - 1.0);
-    return lerp(snapped, uv, blend);
+    float2 cell = uv * texelSize.zw;
+
+    // Magnified or 1:1: the texel center, hard.
+    float2 snapped = floor(cell) + 0.5;
+
+    // Minified: a continuous remap. The ramp runs the full texel and lands on
+    // the next texel's center at the texel edge, so the mapping crosses texel
+    // boundaries without a jump.
+    float2 ramped = floor(cell) + 0.5 + smoothstep(0.0, 1.0, frac(cell));
+
+    float2 gate = step(1.0, texelsPerPixel);
+    return lerp(snapped, ramped, gate) * texelSize.xy;
 }
 
 #endif
