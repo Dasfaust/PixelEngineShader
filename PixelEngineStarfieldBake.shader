@@ -348,9 +348,9 @@ Shader "PixelEngine/Starfield Bake"
                     + washTone * _SkyWashWarp / fieldDims.y, _GradientBands);
 
                 // BG11c regions: a very low-frequency wrapped noise over the azimuth gives the
-                // strip busy and quiet regions, so rotating reveals distinct cosmic regions rather
-                // than the same mix everywhere. The region thickens or thins the band, richens or
-                // quiets the stars, and gathers the clusters.
+                // star field busy and quiet regions, so rotating reveals crowded stretches and
+                // quiet ones. The region touches the stars and the clusters, not the nebula: the
+                // nebula read fine as it was.
                 float2 regionCount = CountFor(0.00052);
                 float region = ValueNoise(field * (regionCount / _FieldDims.xy) + 13.0, regionCount, 31);
                 float3 color = lerp(_DeepTop.rgb, _DeepBottom.rgb, gradientTone);
@@ -374,8 +374,7 @@ Shader "PixelEngine/Starfield Bake"
 
                 float2 bandCount = CountFor(_NebulaScale * 0.2);
                 float bandWidth = _NebulaWidth * (1.0 + _NebulaWarp * 0.02 *
-                    (ValueNoise(centered * (bandCount / fieldDims) - 5.1, bandCount, 6) - 0.5))
-                    * (0.55 + 0.9 * region);
+                    (ValueNoise(centered * (bandCount / fieldDims) - 5.1, bandCount, 6) - 0.5));
                 float bandMask = saturate(1.0 - abs(across) / max(bandWidth, 1.0));
                 bandMask = bandMask * bandMask * (3.0 - 2.0 * bandMask);
 
@@ -397,7 +396,7 @@ Shader "PixelEngine/Starfield Bake"
                 skirt = skirt * skirt * (3.0 - 2.0 * skirt);
                 color = lerp(color, ramp[0], Bands(skirt * _EdgeBlend, 2.0));
 
-                float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix) * (0.5 + 1.0 * region);
+                float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
 
                 // The lane is a ridge in a warped ridged field carved out of the density where the
@@ -463,7 +462,7 @@ Shader "PixelEngine/Starfield Bake"
                 float exclusion = max(pocketMask, rimAcc);
 
                 float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
-                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask * (0.6 + 0.8 * region);
+                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
 
                 // The lane reads as occlusion: the color beneath it, darkened less and carrying a
                 // brightened umber, so the dust reads as a warm brown pillar at a readable weight.
@@ -607,9 +606,9 @@ Shader "PixelEngine/Starfield Bake"
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
-                float3 stars = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.55 + 0.9 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
-                stars += StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.55 + 0.9 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
-                stars += StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.55 + 0.9 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                float3 stars = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
+                stars += StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
+                stars += StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
                 stars *= 1.0 - 0.7 * occluder;
 
                 color += stars * _StarStrength;
