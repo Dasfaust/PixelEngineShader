@@ -407,7 +407,9 @@ Shader "PixelEngine/Starfield Bake"
                     delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
                     float wobble = (ValueNoise(field * (wobbleCount / _FieldDims) + float2(c * 3.1, 1.7), wobbleCount, 40 + c) - 0.5) * _CavityWobble;
                     float dist = length(delta) / radius + wobble;
-                    coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.75, dist));
+                    // The bubble reaches toward the ring: its fade ends at 0.80, close to the
+                    // ring's inner edge, so the gap between the gas cloud and the ring stays short.
+                    coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.80, dist));
                     // The pocket mask holds cleared space across the bubble, the dust gap, and the
                     // ring, then fades out just past the ring's outer edge: the nebula resumes a
                     // step beyond the ring instead of under it, so the ring reads in cleared space
