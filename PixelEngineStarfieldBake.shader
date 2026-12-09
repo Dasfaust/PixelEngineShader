@@ -473,7 +473,9 @@ Shader "PixelEngine/Starfield Bake"
                 // The ring glows across its width: bright at the inner edge where the pocket's
                 // light would strike it, falling to dark at the outer edge, with the density
                 // field's splotches riding on top of the radial fall.
-                float ringGlow = lerp(1.25, 0.55, smoothstep(0.1, 1.0, ringT));
+                // The fall runs in four discrete bands across the ring's width, the way the band's
+                // own tones are quantized: a smooth fall read as three tones and wanted a fourth.
+                float ringGlow = lerp(1.25, 0.55, min(floor(ringT * 4.0) / 3.0, 1.0));
                 float3 wallColor = lerp(ramp[3], ramp[5], smoothstep(0.35, 0.8, detail)) * ringGlow;
                 float valley = (1.0 - wallFil) * rimAcc * wallEdge;
                 color = lerp(color, color * 0.45, valley * 0.9);
