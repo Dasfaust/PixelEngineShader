@@ -85,7 +85,7 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Stars)]
         _StarStrength("Star strength", Range(0, 1)) = 1
         _StarDensity("Star density", Range(0, 1)) = 0.8
-        _StarSizeSteps("Star size steps (1px, then 3, 5, ...)", Range(2, 6)) = 3
+        _StarSizeMix("Star size mix (fraction of bigger stars)", Range(0, 2)) = 1
         _StarEdgeDark("Outer band fade", Range(0, 1)) = 0.45
         _HeroFraction("Hero star fraction", Range(0, 1)) = 0.25
         _StarCool("Cool star color", Color) = (0.62, 0.86, 1, 1)
@@ -175,7 +175,7 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _CavityRimColor;
                 float _StarStrength;
                 float _StarDensity;
-                float _StarSizeSteps;
+                float _StarSizeMix;
                 float _StarEdgeDark;
                 float _HeroFraction;
                 float4 _StarCool;
@@ -271,59 +271,156 @@ Shader "PixelEngine/Starfield Bake"
                 return sum / norm;
             }
 
+            // One star shape on a whole-pixel grid around the star's center, in pixel offsets from
+            // that center. Kinds: 0 a single pixel; 1 a three by three cross; 2 a five by five cross
+            // with a three by three square in the middle; 3 a seven by seven cross with a three by
+            // three square; 4 and 5 the two larger hero layouts, a vertical bar crossed by a stepped
+            // diamond. The shape is exact pixels, so a star never grows a soft edge. The band is the
+            // pixel ring the texel stands on, and maxBand is the shape's outermost ring, which is
+            // what the fade reads.
+            float StarCoverage(float2 di, int kind, out float band, out float maxBand)
+            {
+                float adx = abs(di.x);
+                float ady = abs(di.y);
+                band = max(adx, ady);
+                if (kind == 0)
+                {
+                    maxBand = 0.0;
+                    return step(band, 0.0);
+                }
+
+                if (kind == 1)
+                {
+                    maxBand = 1.0;
+                    return max(step(band, 1.0) * step(min(adx, ady), 0.0), 0.0);
+                }
+
+                if (kind == 2)
+                {
+                    maxBand = 2.0;
+                    float cross = step(band, 2.0) * step(min(adx, ady), 0.0);
+                    float square = step(adx, 1.0) * step(ady, 1.0);
+                    return max(cross, square);
+                }
+
+                if (kind == 3)
+                {
+                    maxBand = 3.0;
+                    float cross = step(band, 3.0) * step(min(adx, ady), 0.0);
+                    float square = step(adx, 1.0) * step(ady, 1.0);
+                    return max(cross, square);
+                }
+
+                if (kind == 4)
+                {
+                    maxBand = 5.0;
+                    float diamond = step(ady, 2.0) * step(adx, floor(4.0 / (ady + 1.0)));
+                    float bar = step(adx, 0.0) * step(ady, 5.0);
+                    return max(diamond, bar);
+                }
+
+                maxBand = 6.0;
+                float diamond5 = step(ady, 3.0) * step(adx, floor(6.0 / (ady + 1.0)));
+                float bar5 = step(adx, 0.0) * step(ady, 6.0);
+                return max(diamond5, bar5);
+            }
+
             // Stars for one layer, on a lattice that wraps at one bake target. Each cell holds at
-            // most one dot, placed inside the cell by a hash, lit through the band step. Size and
-            // light rise together in the same quantized steps, so the few large dots are the bright
-            // ones and the mass of small dots stays dim.
-            float3 StarLayer(float2 field, float cell, float densityFactor, float brightness, int layer)
+            // most one star, placed inside the cell by a hash. A fraction of the field, scaled by
+            // the size-mix knob, draws the bigger shapes; the same knob scales the hero fraction,
+            // so a low mix leaves almost nothing above one pixel. Every band of a shape fades to a
+            // darker color toward its edges, in single-pixel bands, reaching the full fade inside
+            // the shape so the bands read at a glance.
+            // The layer's stars as one opaque sprite per texel: the color, and the coverage the
+            // caller uses to hide what stands behind. One star per cell, and a second on a half-cell
+            // offset lattice when the density asks for more than one; the second pass only runs when
+            // the density exceeds one.
+            float4 StarLayer(float2 field, float cell, float densityFactor, float brightness, int layer)
             {
                 float2 countF = max(round(_FieldDims.xy / cell), float2(2.0, 2.0));
                 int2 count = (int2)countF;
                 float2 cellSize = _FieldDims.xy / countF;
-                float2 p = field / cellSize;
-                int2 insideLattice = (int2)floor(p);
-                float2 inside = frac(p);
-
-                // The seed shifts every layer's lattice by whole cells, and the shift wraps inside
-                // WrapLattice. Whole-number arithmetic keeps the shift exact at the top of the seed
-                // range, where the old float shift lost its fine bits and the layer fell onto its grid.
-                int2 lattice = WrapLattice(insideLattice + _Seed * (layer + 1), count);
                 int salt = _Seed * 31 + layer * 1013904223;
+                float density = _StarDensity * densityFactor;
 
-                // Size, warmth, and the dot's center all read the same roll, the way the layer is
-                // authored: the few large dots are the bright ones, and their color and size move
-                // together. The roll now comes from the integer hash, so the steps it carries stay
-                // real steps at every seed.
-                float roll = Hash01(lattice, salt);
-                float present = step(1.0 - _StarDensity * densityFactor, roll);
+                for (int sub = 0; sub < 2; ++sub)
+                {
+                    float present = sub == 0 ? min(density, 1.0) : saturate(density - 1.0);
+                    if (present <= 0.0)
+                    {
+                        continue;
+                    }
 
-                // Sizes step in odd pixels: one, three, five, and so on. The step count is the knob,
-                // and a one-step star is a single pixel with no band to fade.
-                float sizeRoll = saturate(frac(roll * 13.7) * 1.6 - 0.6);
-                float sizeStep = min(floor(sizeRoll * _StarSizeSteps), _StarSizeSteps - 1.0);
-                float halfPx = sizeStep;
+                    float2 p = field / cellSize - float2(sub * 0.5, sub * 0.5);
+                    int2 insideLattice = (int2)floor(p);
+                    float2 inside = frac(p);
 
-                float2 center = float2(Hash01(lattice, salt + 7), Hash01(lattice, salt + 13));
-                float2 delta = (inside - center) * cellSize;
-                float cheb = max(abs(delta.x), abs(delta.y));
-                float block = step(cheb, halfPx + 0.001);
+                    // A star's shape reaches past its own lattice cell in either direction, so a
+                    // texel asks the whole three by three neighbourhood of cells. The cell whose
+                    // star actually covers the texel answers, and a shape never cuts at a cell
+                    // boundary. The presence roll gates each candidate first, so the empty cells
+                    // cost one hash.
+                    float3 best = float3(0.0, 0.0, 0.0);
+                    float bestCov = 0.0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                    {
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                        // The seed shifts every layer's lattice by whole cells, and the shift wraps
+                        // inside WrapLattice. Whole-number arithmetic keeps the shift exact at the
+                        // top of the seed range, where a float shift lost its fine bits and the
+                        // layer fell onto its grid.
+                        int2 lattice = WrapLattice(insideLattice + int2(dx, dy) + _Seed * (layer + 1), count);
+                        float roll = Hash01(lattice, salt + sub * 17);
+                        float star = step(1.0 - present, roll);
+                        if (star < 0.5)
+                        {
+                            continue;
+                        }
 
-                // Each band of the block fades to a darker color: the core carries the tint and
-                // every ring outward steps toward _StarEdgeDark of it.
-                float fade = cheb / max(halfPx, 1.0);
-                float3 tint = lerp(_StarCool.rgb, _StarWarm.rgb, step(0.55, frac(roll * 13.0)));
-                float3 col = lerp(tint, tint * _StarEdgeDark, fade);
+                        // The size-mix knob sets how many stars draw a bigger shape: the top
+                        // fraction draws the largest regular shape and the next fraction draws the
+                        // middle one. The rest stay single pixels. The knob scales fractions and
+                        // never scales a pixel, and it scales the hero fraction with them.
+                        float sizeRoll = Hash01(lattice, salt + 3);
+                        float p3 = 0.10 * _StarSizeMix;
+                        float p2 = 0.25 * _StarSizeMix;
+                        int kind = sizeRoll < p3 ? 2 : (sizeRoll < p2 + p3 ? 1 : 0);
 
-                // Heroes: a fraction of the field carries the pointy bits, rolled per star so the
-                // heroes spread over the strip instead of clustering. The arms run past the block
-                // along both axes at the faded color, which reads as the pointy bits.
-                float hero = step(1.0 - _HeroFraction, Hash01(lattice, salt + 29));
-                float armLen = halfPx + 1.0 + Hash01(lattice, salt + 31);
-                float arm = hero * step(cheb, armLen) * (1.0 - block) *
-                    step(min(abs(delta.x), abs(delta.y)), 0.5);
-                col = lerp(col, tint * _StarEdgeDark, arm);
+                        // Heroes ride a second per-star roll, so they spread over the strip instead
+                        // of clustering, and a third roll picks which of the three hero shapes a
+                        // hero wears.
+                        float hero = step(1.0 - _HeroFraction * _StarSizeMix, Hash01(lattice, salt + 29));
+                        kind = (int)lerp((float)kind, 3.0 + floor(Hash01(lattice, salt + 31) * 3.0), hero);
+                        kind = min(kind, 5);
 
-                return col * (block + arm) * present * brightness;
+                        float2 center = float2(Hash01(lattice, salt + 7), Hash01(lattice, salt + 13));
+                        float2 delta = (inside - float2(dx, dy) - center) * cellSize;
+                        float2 di = float2(round(delta.x), round(delta.y));
+
+                        float band;
+                        float maxBand;
+                        float cov = StarCoverage(di, kind, band, maxBand) * star;
+                        if (cov > bestCov)
+                        {
+                            bestCov = cov;
+                            // Each single-pixel band toward the edges fades to a darker color: the
+                            // core carries the tint, and the fade reaches its full depth inside the
+                            // shape so the bands read without a close look.
+                            float3 tint = lerp(_StarCool.rgb, _StarWarm.rgb, step(0.55, frac(roll * 13.0)));
+                            best = lerp(tint, tint * _StarEdgeDark,
+                                saturate(band / max(maxBand * 0.45, 1.0))) * brightness;
+                        }
+                        }
+                    }
+
+                    if (bestCov > 0.0)
+                    {
+                        return float4(best, bestCov);
+                    }
+                }
+
+                return float4(0.0, 0.0, 0.0, 0.0);
             }
 
             Varyings vert(Attributes attributes)
@@ -610,9 +707,14 @@ Shader "PixelEngine/Starfield Bake"
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
-                float3 stars = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
-                stars += StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
-                stars += StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                float4 star0 = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
+                float4 star1 = StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
+                float4 star2 = StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost) * (0.45 + 1.1 * region), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                // Stars are opaque sprites: a star in front hides the star behind it, so two stars
+                // landing on one spot read as depth instead of one fused bright glyph.
+                float3 stars = star0.rgb;
+                stars = lerp(stars, star1.rgb, star1.a);
+                stars = lerp(stars, star2.rgb, star2.a);
                 stars *= 1.0 - 0.7 * occluder;
 
                 color += stars * _StarStrength;
