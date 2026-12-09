@@ -75,6 +75,12 @@ Shader "PixelEngine/Starfield Bake"
         _DustTint("Dust silhouette tint", Color) = (0.224, 0.122, 0.129, 1)
         _LaneScale("Dust lane scale (per field pixel)", float) = 0.055
         _LaneDepth("Dust lane depth", Range(0, 1)) = 0.6
+        _CavityCount("Ionization cavities", Range(0, 3)) = 2
+        _CavityRadius("Cavity radius (x cell height)", Range(0.08, 0.4)) = 0.22
+        _CavityWobble("Cavity wall wobble", Range(0, 1)) = 0.5
+        _CavityCore("Cavity core fill", Range(0, 1)) = 0.6
+        _CavityRim("Cavity rim weight", Range(0, 1)) = 0.75
+        _CavityRimColor("Cavity rim color", Color) = (0.878, 0.455, 0.22, 1)
 
         [Header(Stars)]
         _StarStrength("Star strength", Range(0, 1)) = 1
@@ -149,6 +155,12 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _DustTint;
                 float _LaneScale;
                 float _LaneDepth;
+                float _CavityCount;
+                float _CavityRadius;
+                float _CavityWobble;
+                float _CavityCore;
+                float _CavityRim;
+                float4 _CavityRimColor;
                 float _StarStrength;
                 float _StarDensity;
                 float _StarSize;
@@ -365,8 +377,41 @@ Shader "PixelEngine/Starfield Bake"
                 // before the density drops to deep space. Its lattice reads the field's own
                 // periodic coordinates, so the lane wraps at the strip width instead of diverging
                 // across the seam.
+                // Ionization cavities: seeded pockets wind-carved into the band. The wrapped
+                // horizontal distance keeps a pocket whole across the strip seam, and a low noise
+                // wobble makes the wall irregular. The core fill clears the dust inside a pocket
+                // and pulls toward the ramp's pale stops; the rim reads as a warm ionization wall
+                // where the distance crosses one. The nadir pass carries no crisp rims: the star
+                // strength is zero there, and the wall widens and dims so the top-down cell stays
+                // soft haze.
+                float coreAcc = 0.0;
+                float rimAcc = 0.0;
+                int cavityCount = (int)_CavityCount;
+                float2 wobbleCount = CountFor(0.02);
+                float nadir = 1.0 - step(0.001, _StarStrength);
+                float rimWidth = lerp(0.28, 0.9, nadir);
+                for (int c = 0; c < 3; ++c)
+                {
+                    if (c >= cavityCount)
+                    {
+                        break;
+                    }
+
+                    float2 center = float2(
+                        Hash01(int2(c, _Seed), 71) * _FieldDims.x,
+                        (0.30 + 0.40 * Hash01(int2(c, _Seed), 73)) * _FieldDims.y);
+                    float radius = max(_CavityRadius * _FieldDims.y * (0.7 + 0.6 * Hash01(int2(c, _Seed), 79)), 8.0);
+                    float2 delta = field - center;
+                    delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
+                    float wobble = (ValueNoise(field * (wobbleCount / _FieldDims) + float2(c * 3.1, 1.7), wobbleCount, 40 + c) - 0.5) * _CavityWobble;
+                    float dist = length(delta) / radius + wobble;
+                    coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.75, dist));
+                    rimAcc = max(rimAcc, saturate(1.0 - abs(dist - 1.0) / rimWidth));
+                }
+
                 float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
-                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
+                float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask
+                    * (1.0 - coreAcc * lerp(1.0, 0.3, nadir));
 
                 // The lane reads as occlusion: the color beneath it, darkened less and carrying a
                 // brightened umber, so the dust reads as a warm brown pillar at a readable weight.
@@ -390,6 +435,12 @@ Shader "PixelEngine/Starfield Bake"
                 float3 nebula = lerp(ramp[stop], ramp[nextStop], stopFrac);
                 float tone = Bands(density, _NebulaBands);
                 color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4));
+
+                // The cavity core fill and the rim land on the band: the core pulls toward the
+                // ramp's pale stops where the pocket stands open, and the rim steps in warm
+                // ionization color where the pocket wall stands.
+                color = lerp(color, ramp[6], coreAcc * _CavityCore * lerp(1.0, 0.3, nadir));
+                color = lerp(color, _CavityRimColor.rgb, Bands(rimAcc * _CavityRim, 3.0) * lerp(1.0, 0.4, nadir));
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 float3 stars = StarLayer(field, 22.0, 1.0, 0.40, 0);
