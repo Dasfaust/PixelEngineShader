@@ -520,9 +520,8 @@ Shader "PixelEngine/Starfield Bake"
                 float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
                 color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
 
-                // BG11c: open star clusters. One or two soft pockets where the star layers run
-                // denser and brighter, so rotating the strip reveals crowded regions between the
-                // quiet ones.
+                // BG11c: open star clusters. Soft pockets where the star layers run denser and
+                // brighter, so rotating the strip reveals crowded regions between the quiet ones.
                 float clusterBoost = 0.0;
                 int clusterCount = (int)_ClusterCount;
                 for (int c = 0; c < 6; ++c)
@@ -541,16 +540,37 @@ Shader "PixelEngine/Starfield Bake"
                     clusterBoost = max(clusterBoost, 1.0 - smoothstep(0.4, 1.0, clusterD));
                 }
 
-                // Three star layers, slow and dense far away, fast and sparse near the camera.
-                float3 stars = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost), 0.40 * (1.0 + 0.5 * clusterBoost), 0);
-                stars += StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost), 0.65 * (1.0 + 0.5 * clusterBoost), 1);
-                stars += StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost), 1.0 * (1.0 + 0.5 * clusterBoost), 2);
+                // BG11c occlusion and crowding, read before the star sum: clouds and nebula gas
+                // hide stars, galaxies crowd them. The galaxy visuals still draw on top of the
+                // stars afterwards, so a crowded galaxy reads as a galaxy, not as a star field.
+                float occluder = saturate(tone * _NebulaCover * 1.4);
+                float galaxyBoost = 0.0;
+                int galaxyCount = (int)_GalaxyCount;
+                float2 gPos[6];
+                float gTilt[6];
+                float gRad[6];
+                for (int g = 0; g < 6; ++g)
+                {
+                    if (g >= galaxyCount)
+                    {
+                        break;
+                    }
 
-                color += stars * _StarStrength;
+                    float yRoll = Hash01(int2(g, _Seed), 123);
+                    float gy = (yRoll < 0.5) ? (0.08 + 0.20 * yRoll * 2.0) : (0.75 + 0.20 * (yRoll - 0.5) * 2.0);
+                    gPos[g] = float2(Hash01(int2(g, _Seed), 121) * _FieldDims.x, gy * _FieldDims.y);
+                    gRad[g] = 12.0 + 8.0 * Hash01(int2(g, _Seed), 127);
+                    gTilt[g] = Hash01(int2(g, _Seed), 129) * 3.14159;
+                    float2 delta = field - gPos[g];
+                    delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
+                    float2 rot = float2(delta.x * cos(gTilt[g]) - delta.y * sin(gTilt[g]),
+                        delta.x * sin(gTilt[g]) + delta.y * cos(gTilt[g]));
+                    float t = length(rot / float2(1.0, 1.6)) / gRad[g];
+                    galaxyBoost = max(galaxyBoost, 1.0 - smoothstep(0.4, 1.2, t));
+                }
 
-                // BG11c: secondary emission clouds at their own azimuths, so rotating 360 degrees
-                // reveals distinct cosmic regions rather than one continuous belt. Two or three sit
-                // on the strip, so a view catches one often enough to read.
+                float cloudOcc = 0.0;
+                float cloudM[12];
                 int cloudCount = (int)_CloudCount;
                 float2 cloudNoiseCount = CountFor(0.03);
                 for (int ci = 0; ci < 12; ++ci)
@@ -560,8 +580,6 @@ Shader "PixelEngine/Starfield Bake"
                         break;
                     }
 
-                    // The clouds sit mostly off the band, above and below it, filling the empty
-                    // sky with a thin faint layer instead of competing with the nebula.
                     float yRoll = Hash01(int2(ci, _Seed), 93);
                     float cy = (yRoll < 0.375) ? (0.06 + 0.24 * Hash01(int2(ci, _Seed), 95))
                         : ((yRoll < 0.75) ? (0.72 + 0.24 * Hash01(int2(ci, _Seed), 95))
@@ -573,7 +591,31 @@ Shader "PixelEngine/Starfield Bake"
                     float cloudMask = 1.0 - smoothstep(0.4, 1.0, cloudD);
                     cloudMask *= cloudMask;
                     cloudMask *= saturate(ValueNoise(field * (cloudNoiseCount / _FieldDims) + 5.0 + float(ci * 7.0), cloudNoiseCount, 21) * 1.6 - 0.3);
-                    color = lerp(color, _SecondaryTint.rgb, cloudMask * _SecondaryCloud);
+                    cloudM[ci] = cloudMask;
+                    cloudOcc = max(cloudOcc, cloudMask);
+                }
+                occluder = saturate(occluder + cloudOcc);
+
+                // Three star layers, slow and dense far away, fast and sparse near the camera.
+                // Clusters and galaxies crowd them; clouds and nebula gas hide them.
+                float3 stars = StarLayer(field, 22.0, 1.0 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost), 0.40 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 0);
+                stars += StarLayer(field, 18.0, 0.8 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost), 0.65 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 1);
+                stars += StarLayer(field, 15.0, 0.55 * (1.0 + clusterBoost) * (1.0 + 0.9 * galaxyBoost), 1.0 * (1.0 + 0.5 * clusterBoost) * (1.0 + 0.5 * galaxyBoost), 2);
+                stars *= 1.0 - 0.7 * occluder;
+
+                color += stars * _StarStrength;
+
+                // BG11c: secondary emission clouds at their own azimuths, mostly off the band, so
+                // rotating 360 degrees reveals distinct cosmic regions; the masks read above hide
+                // the stars beneath them.
+                for (int ci = 0; ci < 12; ++ci)
+                {
+                    if (ci >= cloudCount)
+                    {
+                        break;
+                    }
+
+                    color = lerp(color, _SecondaryTint.rgb, cloudM[ci] * _SecondaryCloud);
                 }
 
                 // BG11c: hero beacon stars, sparse bright dots with a four-point cross flare.
@@ -601,9 +643,8 @@ Shader "PixelEngine/Starfield Bake"
                     color += beacon * light * _StarStrength;
                 }
 
-                // BG11c: distant pixel galaxies away from the nebula spine: a bright core, two-arm
-                // spiral modulation, and a quantized outer halo.
-                int galaxyCount = (int)_GalaxyCount;
+                // BG11c: distant pixel galaxies draw on top of the stars: a bright core, two-arm
+                // spiral modulation, and a quantized outer halo, away from the nebula spine.
                 for (int g = 0; g < 6; ++g)
                 {
                     if (g >= galaxyCount)
@@ -611,16 +652,11 @@ Shader "PixelEngine/Starfield Bake"
                         break;
                     }
 
-                    float yRoll = Hash01(int2(g, _Seed), 123);
-                    float gy = (yRoll < 0.5) ? (0.08 + 0.20 * yRoll * 2.0) : (0.75 + 0.20 * (yRoll - 0.5) * 2.0);
-                    float2 pos = float2(Hash01(int2(g, _Seed), 121) * _FieldDims.x, gy * _FieldDims.y);
-                    float radius = 12.0 + 8.0 * Hash01(int2(g, _Seed), 127);
-                    float tilt = Hash01(int2(g, _Seed), 129) * 3.14159;
-                    float2 delta = field - pos;
+                    float2 delta = field - gPos[g];
                     delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
-                    float2 rot = float2(delta.x * cos(tilt) - delta.y * sin(tilt),
-                        delta.x * sin(tilt) + delta.y * cos(tilt));
-                    float t = length(rot / float2(1.0, 1.6)) / radius;
+                    float2 rot = float2(delta.x * cos(gTilt[g]) - delta.y * sin(gTilt[g]),
+                        delta.x * sin(gTilt[g]) + delta.y * cos(gTilt[g]));
+                    float t = length(rot / float2(1.0, 1.6)) / gRad[g];
                     float core = saturate((0.35 - t) * 3.0);
                     float angle = atan2(rot.y, rot.x);
                     float arms = 0.5 + 0.5 * sin(2.0 * angle + t * 6.0);
