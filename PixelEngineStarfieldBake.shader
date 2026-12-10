@@ -35,13 +35,14 @@ Shader "PixelEngine/Starfield Bake"
     // great-circle wave, y center as a sine of the strip fraction, because a tilted straight line
     // across the strip cannot wrap.
     //
-    // BG13 refinements: the cavity carves its wall with a wrapped noise field and stretches the wall
-    // along a per-pocket shock direction, so the rim reads thick and bright downstream and thin
-    // upstream, with the gas bubble offset to the calm side. The nebula band walks a four-octave
-    // filament field, its edges wander on their own noise, and a broad temperature field re-ranges
-    // how far each region of sky walks the ramp. The dust silhouettes quantize to flat plateaus, and
-    // the secondary veil composites behind the stars instead of over them. The galaxies stratify
-    // into azimuth bands and stay out of the cavity pockets.
+    // BG13 refinements: the cavity anchors to the band's spine and carves its wall with a
+    // two-octave domain warp; its rim stands only on the downstream side of the pocket's shock,
+    // broken by a filament noise, and works on the band's own density — the core subtracts gas and
+    // the rim adds a noisy boost — instead of drawing a ring over the nebula. The nebula band walks
+    // a four-octave filament field, its edges wander on their own noise, and a broad temperature
+    // field re-ranges how far each region of sky walks the ramp. The dust silhouettes quantize to
+    // flat plateaus, and the secondary veil composites behind the stars instead of over them. The
+    // galaxies stratify into azimuth bands and stay out of the cavity pockets.
 
     Properties
     {
@@ -548,26 +549,28 @@ Shader "PixelEngine/Starfield Bake"
                 // before the density drops to deep space. Its lattice reads the field's own
                 // periodic coordinates, so the lane wraps at the strip width instead of diverging
                 // across the seam.
-                // Ionization cavities: seeded pockets wind-carved into the band. The wrapped
-                // horizontal distance keeps a pocket whole across the strip seam, and a low noise
-                // wobble makes the wall irregular. The core fill clears the dust inside a pocket
-                // and pulls toward the ramp's pale stops; the rim reads as a warm ionization wall
-                // where the distance crosses one. The nadir pass carries no crisp rims: the star
-                // strength is zero there, and the wall widens and dims so the top-down cell stays
-                // soft haze.
+                // Ionization cavities: seeded pockets carved into the band's gas. Each pocket's
+                // center rides the spine wave with a small jitter, so a wall never floats in empty
+                // sky. The wall runs on a two-octave domain warp of the radial coordinate, so it
+                // breaks out of a circle in every direction, and the carve noise scales the radius
+                // into lobes. One side of each pocket carries the shock: the rim stands bright and
+                // full downstream, where the pocket's expansion meets fresh gas, and fades to
+                // nothing upstream, where it opens into space. A filament noise breaks the cliff so
+                // it reads in chunks instead of one unbroken circle, and a gas gate holds the wall
+                // inside the band's gas. The pocket works on the band's own density: the core
+                // subtracts gas and the rim adds a noisy boost, so the compression reads inside
+                // the nebula instead of drawing a ring over it. The nadir pass carries no crisp
+                // walls: the rim widens and dims so the top-down cell stays soft haze.
                 float coreAcc = 0.0;
                 float rimAcc = 0.0;
-                float ringT = 0.0;
-                float ringGuard = 0.0;
-                float pocketMask = 0.0;
-                float shockSide = 0.0;
                 float2 cavPos[3];
                 float cavRad[3];
                 int cavityCount = (int)_CavityCount;
                 float2 wobbleCount = CountFor(0.02);
                 float2 carveCount = CountFor(0.012);
+                float2 breakCount = CountFor(0.06);
                 float nadir = 1.0 - step(0.001, _StarStrength);
-                float rimWidth = lerp(0.18, 0.9, nadir);
+                float rimWidth = lerp(0.30, 0.9, nadir);
                 for (int c = 0; c < 3; ++c)
                 {
                     if (c >= cavityCount)
@@ -575,66 +578,66 @@ Shader "PixelEngine/Starfield Bake"
                         break;
                     }
 
+                    // The pocket anchors to the spine: its center sits on the band's center line
+                    // with a small jitter across the band's width.
+                    float jitter = (Hash01(int2(c, _Seed), 77) - 0.5) * _NebulaWidth;
                     float2 center = float2(
                         Hash01(int2(c, _Seed), 71) * _FieldDims.x,
-                        (0.30 + 0.40 * Hash01(int2(c, _Seed), 73)) * _FieldDims.y);
+                        yCenter + 0.5 * _FieldDims.y + jitter);
                     float radius = max(_CavityRadius * _FieldDims.y * (0.7 + 0.6 * Hash01(int2(c, _Seed), 79)), 8.0);
                     cavPos[c] = center;
                     cavRad[c] = radius;
                     float2 delta = field - center;
                     delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
-                    float wobble = (ValueNoise(field * (wobbleCount / _FieldDims) + float2(c * 3.1, 1.7), wobbleCount, 40 + c) - 0.5) * _CavityWobble;
-                    // The density carve: a second wrapped noise field scales the radial distance, so
-                    // the wall runs in lobes and inlets instead of a wobbled circle, and the pocket
-                    // reads as gas the density field carved rather than a punched hole.
-                    float carve = 1.0 + (ValueNoise(field * (carveCount / _FieldDims) + float2(3.3, 8.8) + c * 1.9, carveCount, 60 + c) - 0.5)
-                        * _CavityCarve * 1.4;
-                    // The shock direction: each pocket carries one azimuth, and the wall stretches
-                    // outward along it and compresses against it, so the rim runs thick and bright
-                    // downstream and thin upstream. The bubble rides the calm side, offset opposite
-                    // the direction, so it never sits centered in the ring it lights.
+
+                    // The shock direction comes first: the domain warp and the bubble offset read
+                    // it.
                     float shockAngle = Hash01(int2(c, _Seed), 83) * tau;
                     float2 shockDir = float2(cos(shockAngle), sin(shockAngle));
+
+                    // The 2D domain warp: two noise channels shift the radial coordinate on both
+                    // axes at two octaves, so the wall runs in lobes, inlets, and hooks in every
+                    // direction instead of a wobbled circle.
+                    float2 warpSource = field * (wobbleCount / _FieldDims) + float2(c * 5.7, 1.7);
+                    float2 wallWarp = float2(
+                        ValueNoise(warpSource, wobbleCount, 40 + c),
+                        ValueNoise(warpSource + 7.9, wobbleCount, 42 + c)) - 0.5;
+                    wallWarp += (float2(
+                        ValueNoise(warpSource * 2.0 + 3.1, max(wobbleCount * 2.0, 2.0), 45 + c),
+                        ValueNoise(warpSource * 2.0 + 11.3, max(wobbleCount * 2.0, 2.0), 46 + c)) - 0.5) * 0.5;
+                    delta += wallWarp * radius * _CavityWobble * 0.9;
+
+                    // The density carve: a second wrapped noise field scales the radial distance,
+                    // so the pocket reads as gas the density field carved rather than a punched
+                    // hole.
+                    float carve = 1.0 + (ValueNoise(field * (carveCount / _FieldDims) + float2(3.3, 8.8) + c * 1.9, carveCount, 60 + c) - 0.5)
+                        * _CavityCarve * 1.4;
+
                     float2 unit = delta / radius;
                     // The shock term clamps to one radius: the raw dot product runs unbounded far
                     // from the pocket, and an unclamped downstream stretch shrinks the distance
                     // across half the sky, so the pocket grows into columns of blobs instead of a
                     // wall around one pocket.
                     float along = clamp(dot(unit, shockDir), -1.0, 1.0);
-                    float stretch = max(1.0 + _CavityShock * 0.6 * along, 0.4);
-                    float dist = length(unit) / max(carve, 0.2) / stretch + wobble;
-                    shockSide = max(shockSide, saturate(along));
-                    // The bubble reaches toward the ring: its fade ends at 0.80, close to the
-                    // ring's inner edge, so the gap between the gas cloud and the ring stays short.
-                    // Its center sits opposite the shock direction, so the bubble hugs the calm
-                    // wall and the lit wall stands free of gas.
+                    float stretch = max(1.0 + _CavityShock * 0.5 * along, 0.5);
+                    float dist = length(unit) / max(carve, 0.2) / stretch;
+
+                    // The bubble rides the calm side, offset opposite the shock direction, so it
+                    // never sits centered in the wall it lights.
                     float2 coreDelta = delta + shockDir * radius * _CavityShock * 0.30;
-                    float coreDist = length(coreDelta / radius) / max(carve, 0.2) + wobble;
+                    float coreDist = length(coreDelta / radius) / max(carve, 0.2);
                     coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.80, coreDist));
-                    // The pocket mask holds cleared space across the bubble, the dust gap, and the
-                    // ring, then fades out just past the ring's outer edge: the nebula resumes a
-                    // step beyond the ring instead of under it, so the ring reads in cleared space
-                    // and the band stays out of the pocket's noise.
-                    pocketMask = max(pocketMask, 1.0 - smoothstep(1.0 + rimWidth, 1.25 + rimWidth, dist));
-                    // The rim widens downstream: the falloff reads the same stretch the wall took,
-                    // so the thick side carries a broad soft wall and the thin side a tight one.
-                    float rimThis = saturate(1.0 - abs(dist - 1.0) / max(rimWidth * stretch, 0.05));
-                    if (rimThis > rimAcc)
-                    {
-                        rimAcc = rimThis;
-                        ringT = saturate((dist - (1.0 - rimWidth)) / (2.0 * rimWidth));
-                    }
 
-                    // The guard runs wider than the band: a dust margin on both sides of any ring,
-                    // so a bubble meets the wall at a trench instead of running through its soft
-                    // edges and reading as a cloud crossing a ring.
-                    ringGuard = max(ringGuard, saturate(1.0 - abs(dist - 1.0) / (rimWidth + 0.35)));
+                    // The rim stands where the wall crosses one, weighted by the side: full
+                    // downstream, thinning to nothing upstream, where the pocket opens into space.
+                    // The filament noise breaks the cliff into chunks, and the gas gate holds the
+                    // wall inside the band's gas.
+                    float wall = saturate(1.0 - abs(dist - 1.0) / max(rimWidth * stretch, 0.05));
+                    float side = smoothstep(-0.85, 0.35, along);
+                    float fil = ValueNoise(field * (breakCount / _FieldDims) + float2(c * 2.3, 9.1), breakCount, 48 + c);
+                    float rimThis = wall * (0.12 + 0.88 * side) * (0.35 + 0.65 * fil);
+                    rimAcc = max(rimAcc, rimThis * smoothstep(0.1, 0.5, bandMask));
                 }
-
-                // Where the pocket stands, the nebula stops behind it: the exclusion kills the
-                // nebula's color inside the pocket and at its wall, and the pocket draws its own
-                // filament ring and gas bubble in the nebula's language instead.
-                float exclusion = max(pocketMask, rimAcc);
 
                 float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
                 float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
@@ -654,11 +657,15 @@ Shader "PixelEngine/Starfield Bake"
                 float3 silhouette = lerp(color * 0.45, _DustTint.rgb, 0.7);
                 color = lerp(color, silhouette, dust);
 
-                // The cavity carves the gas: inside a pocket the density falls, so the gas
-                // thins away and the dust backing shows through, and the pocket darkens the way
-                // the band darkens instead of sitting on it as a separate object.
-                float density = saturate(detail * bandMask - lane * _LaneDepth)
-                    * (1.0 - coreAcc * _CavityCore * lerp(1.0, 0.3, nadir));
+                // The cavity compresses the band's own gas: the core subtracts density inside the
+                // pocket, and the rim adds a noisy boost where the wall stands against fresh gas.
+                // The rim boost carries the detail field's filaments and the directional breakup,
+                // so the compressed wall reads as the band's brightest gas in the band's own ramp
+                // language.
+                float rimBoost = rimAcc * detail * _CavityRim * 1.8 * lerp(1.0, 0.45, nadir);
+                float density = saturate(detail * bandMask - lane * _LaneDepth
+                    - coreAcc * _CavityCore * lerp(1.0, 0.3, nadir))
+                    + rimBoost;
 
                 // The nebula color walks the ramp: the density sets the position along the eight
                 // stops and the color blends between the two stops around it, so the band flows in
@@ -678,51 +685,11 @@ Shader "PixelEngine/Starfield Bake"
                 int nextStop = min(stop + 1, 7);
                 float3 nebula = lerp(ramp[stop], ramp[nextStop], stopFrac);
                 float tone = Bands(density, _NebulaBands);
-                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4) * (1.0 - exclusion));
-
-                // The wall draws the nebula's own filament language in a ring: the ridged detail
-                // field picks where the ring burns bright and where the dust backing shows
-                // through, quantized so the ring steps like the band. The center carries a gas
-                // bubble, dimmer than the band's brightest filaments and tinted by the rim color,
-                // so the pocket reads as a bubble in the band rather than a hole punched in it.
-                float wallFil = Bands(rimAcc * (0.35 + 0.65 * detail), 4.0);
-                // The ring melts into its neighborhood: its weight eases in from the band's inner
-                // edge and out at the outer one, so the boundary reads as a blend instead of a cut,
-                // and the brightest ridges tip into the next ramp stop so the ring carries light.
-                float wallEdge = smoothstep(0.05, 0.4, rimAcc);
-                // Brighter highs and darker lows inside the family hue: the ridge runs from a mid
-                // stop to a bright stop as the density field rises, and the valleys darken below
-                // the dust backing. The pale stops stay out of the ring: a tip into them read as a
-                // hue change, red to yellow, rather than as light.
-                // The ring glows across its width: bright at the inner edge where the pocket's
-                // light would strike it, falling to dark at the outer edge, with the density
-                // field's splotches riding on top of the radial fall.
-                // The fall runs in four discrete bands across the ring's width, the way the band's
-                // own tones are quantized: a smooth fall read as three tones and wanted a fourth.
-                // The downstream side of the shock runs hotter, so the thick wall also carries the
-                // brightest glow.
-                float ringGlow = lerp(1.25, 0.55, min(floor(ringT * 4.0) / 3.0, 1.0))
-                    * (1.0 + 0.3 * shockSide);
-                float3 wallColor = lerp(ramp[3], ramp[5], smoothstep(0.35, 0.8, detail)) * ringGlow;
-                float valley = (1.0 - wallFil) * rimAcc * wallEdge;
-                color = lerp(color, color * 0.45, valley * 0.9);
-                color = lerp(color, wallColor, wallFil * _CavityRim * wallEdge * lerp(1.0, 0.4, nadir));
-                // The dust coverage extends onto the ring: the lane's ridged silhouettes, the same
-                // field the band's dust reads, run across the ring band, so the ring reads as
-                // dust-covered rock with the ionization glow between the ridges.
-                float ringDust = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 0.88) * rimAcc;
-                if (_DustQuant > 0.5)
-                {
-                    float ringSteps = max(_DustQuant, 2.0);
-                    ringDust = floor(ringDust * ringSteps + 0.5) / ringSteps;
-                }
-                color = lerp(color, silhouette, ringDust * 0.65 * lerp(1.0, 0.5, nadir));
-                // The bubble yields to any ring that crosses it: where another pocket's wall
-                // stands, the bubble's fill holds off, so a crossing reads as one ring over dust
-                // instead of a gas cloud spilling through a wall.
-                float bubble = coreAcc * _CavityCore * 0.35 * (1.0 - ringGuard);
-                float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
-                color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
+                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4));
+                // The compressed wall tips warm: the rim boost leans the band's own color toward
+                // the pocket's ionization tint, so the shock cliff reads warm where the gas
+                // compresses without drawing a separate ring over the nebula.
+                color = lerp(color, _CavityRimColor.rgb, saturate(rimBoost) * 0.45);
 
                 // BG11c: open star clusters. Soft pockets where the star layers run denser and
                 // brighter, so rotating the strip reveals crowded regions between the quiet ones.
