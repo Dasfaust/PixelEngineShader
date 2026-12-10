@@ -813,11 +813,13 @@ Shader "PixelEngine/Starfield Bake"
                 float veilHue = ValueNoise(field * (veilCount / _FieldDims.xy) + 41.0, veilCount, 53);
                 float3 veilSecondary = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHue));
                 veilSecondary = lerp(veilSecondary, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
-                // The composite weight runs above the veil's own density: each plateau lands
-                // closer to the true secondary color, so the bands read as distinct steps along
-                // the gradient instead of four faint tints of one hue.
-                float3 veilTint = lerp(color, veilSecondary, veil);
-                color = lerp(color, veilTint, saturate(_SecondaryCloud * 3.0));
+                // One color per band, the way the nebula's quantized tone picks its ramp stop:
+                // the plateau's index picks a stop on the gradient that runs from the sky's deep
+                // primary color to the seed's secondary endpoint, and the stop draws at one cover
+                // weight. Each band is one flat color, and the bands step along the gradient.
+                float veilBand = floor(veil * 4.0 + 0.5);
+                float3 veilTint = lerp(deepColor, veilSecondary, veilBand * 0.25);
+                color = lerp(color, veilTint, step(0.5, veilBand) * saturate(_SecondaryCloud * 3.0));
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
