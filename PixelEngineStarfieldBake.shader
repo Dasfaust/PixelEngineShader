@@ -803,13 +803,18 @@ Shader "PixelEngine/Starfield Bake"
 
                 // BG13c: the veil composites behind the stars, over the sky, before the star sum.
                 // The hue drift reads a second low-frequency noise, so one stretch of sky carries
-                // one tint and the next drifts to another. The veil still hides the stars through
-                // the occluder above, but it never tints over them: a star in front of the veil
-                // keeps its own color, which is how the star field reads as the front layer.
+                // one secondary endpoint and the next drifts to another. The veil color follows
+                // the steps: the gradient runs from the primary color under the veil to that
+                // secondary endpoint, and each quantized plateau lands on its own band of it, so
+                // the slab shows distinct color bands instead of one flat tint. The veil still
+                // hides the stars through the occluder above, but it never tints over them: a
+                // star in front of the veil keeps its own color, which is how the star field
+                // reads as the front layer.
                 float veilHue = ValueNoise(field * (veilCount / _FieldDims.xy) + 41.0, veilCount, 53);
-                float3 veilTint = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHue));
-                veilTint = lerp(veilTint, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
-                color = lerp(color, veilTint, veil * _SecondaryCloud);
+                float3 veilSecondary = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHue));
+                veilSecondary = lerp(veilSecondary, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
+                float3 veilTint = lerp(color, veilSecondary, veil);
+                color = lerp(color, veilTint, _SecondaryCloud);
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
