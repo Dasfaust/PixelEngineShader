@@ -784,7 +784,7 @@ Shader "PixelEngine/Starfield Bake"
                 }
 
                 // BG11c-2: the secondary emission veil covers the whole strip like a dust layer:
-                // one soft noise veil, lower in density and softer than the band, thinned where the
+                // one noise veil, lower in density and softer than the band, thinned where the
                 // band stands, and its hue drifts across the sky between three seed tints. The veil
                 // still hides the stars beneath it, at the veil's own density.
                 float2 veilCount = CountFor(0.006);
@@ -794,6 +794,11 @@ Shader "PixelEngine/Starfield Bake"
                 float veil = saturate(veilMass * 1.25 - 0.55);
                 veil *= 0.7 + 0.3 * veilWisp;
                 veil *= 1.0 - _SecondaryBandThin * bandMask;
+                // BG13c: the veil quantizes to flat plateaus, the same treatment the dust
+                // silhouettes take, so the gas reads as stepped slabs instead of one smooth wash.
+                // The quantization lands before the occluder folds it in, so the star hiding
+                // steps on the same plateaus the tint draws on.
+                veil = floor(veil * 4.0 + 0.5) / 4.0;
                 occluder = saturate(occluder + veil * _SecondaryCloud);
 
                 // BG13c: the veil composites behind the stars, over the sky, before the star sum.
