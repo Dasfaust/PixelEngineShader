@@ -519,7 +519,18 @@ Shader "PixelEngine/Starfield Bake"
                 float2 edgeCount = CountFor(_NebulaScale * 0.12);
                 float edgeWarp = (ValueNoise(centered * (edgeCount / fieldDims) + 21.7, edgeCount, 14) - 0.5)
                     * _NebulaEdgeWarp;
-                float bandAcross = across + edgeWarp;
+                // The brown body's outer edge read as long continuous blocky strips: the mask's
+                // iso-contours run parallel to the spine. A finer breakup warp, weighted to the
+                // outer edge where the brown meets the sky, breaks those contours into lobes and
+                // inlets. The weight falls to zero inside the band, so the interior keeps its
+                // standing shape.
+                float2 edgeBreakCount = CountFor(_NebulaScale * 0.5);
+                float bandAcrossBase = across + edgeWarp;
+                float edgeProx = saturate(abs(bandAcrossBase) / max(bandWidth, 1.0));
+                float edgeBreak = (ValueNoise(centered * (edgeBreakCount / fieldDims) + 47.3,
+                    edgeBreakCount, 16) - 0.5)
+                    * _NebulaEdgeWarp * 1.3 * edgeProx * edgeProx;
+                float bandAcross = bandAcrossBase + edgeBreak;
                 float bandMask = saturate(1.0 - abs(bandAcross) / max(bandWidth, 1.0));
                 bandMask = bandMask * bandMask * (3.0 - 2.0 * bandMask);
 
@@ -540,6 +551,63 @@ Shader "PixelEngine/Starfield Bake"
                 float skirt = saturate(1.0 - abs(bandAcross) / max(bandWidth * 2.6, 1.0));
                 skirt = skirt * skirt * (3.0 - 2.0 * skirt);
                 color = lerp(color, ramp[0], Bands(skirt * _EdgeBlend, 2.0));
+
+                // BG11c-2: the secondary veil covers the whole strip like the band's own gas at
+                // background scale: the same filament language at several times the band's feature
+                // size, spread across the whole sky, and paler than the band so it reads as a
+                // background fixture instead of a second nebula. The veil thins where the band
+                // stands and hides the stars beneath it at its own density.
+                // The domain warp: two wrapped noise channels shift the sample before the mass
+                // reads it, so the clouds lose the round blob read of a plain noise threshold and
+                // gain the feathery, wind-carved edges of the band's own gas.
+                float2 veilWarpCount = CountFor(0.008);
+                float2 veilWarp = (float2(
+                    ValueNoise(field * (veilWarpCount / _FieldDims.xy) + 17.3, veilWarpCount, 56),
+                    ValueNoise(field * (veilWarpCount / _FieldDims.xy) + 27.9, veilWarpCount, 57)) - 0.5) * 60.0;
+                float2 veilField = field + veilWarp;
+                // The mass stacks five cloud layers, one ridged filament field at each scale, and
+                // the weights fall as the scales rise: the coarse layers carry the cloud's shape
+                // and each finer layer breaks the edge of the layer below it. Every scale stays
+                // coarser than the band's own detail scale, so the clouds read larger than the
+                // band's filaments at every octave.
+                float veilMass = RidgedFBM(veilField, 0.004, 0.35) * 0.34
+                    + RidgedFBM(veilField, 0.007, 0.35) * 0.26
+                    + RidgedFBM(veilField, 0.012, 0.35) * 0.18
+                    + RidgedFBM(veilField, 0.020, 0.35) * 0.13
+                    + RidgedFBM(veilField, 0.032, 0.45) * 0.09;
+                // A wide smoothstep ramp over the mass's own span: the cloud's edge fades across
+                // a broad band of mass values, so the fringe reads as haze rather than a hard cut.
+                float veil = smoothstep(0.47, 0.64, veilMass);
+                veil *= 1.0 - _SecondaryBandThin * bandMask;
+                // BG13c: the veil quantizes to flat plateaus, the same treatment the dust
+                // silhouettes take, so the gas reads as stepped slabs instead of one smooth wash.
+                // The quantization lands before the occluder folds it in, so the star hiding
+                // steps on the same plateaus the color draws on.
+                veil = floor(veil * 3.0 + 0.5) / 3.0;
+                float veilOcclusion = veil * 0.35;
+
+                // BG13c: the veil composites over the sky and behind the nebula band and the
+                // stars: the band draws over the clouds, so the band's gas reads in front of the
+                // fixture, and a star in front of the veil keeps its own color.
+                // The veil's color grows out of the sky's own top color: the base brightens one
+                // step off _DeepTop, and each plateau climbs one more step, so the clouds always
+                // sit inside the family the seed's sky already carries — a blue sky grows blue
+                // clouds, a teal sky teal ones. The steps climb from the outer plateau to the
+                // inner one, so the cloud's core reads as the brightest gas of the fixture. The
+                // cover steps with the plateau too, so each band lands heavier than the one below
+                // and the stepping reads across the whole cloud. The covers stay low enough that
+                // the sky and the stars read through every band: the clouds outline themselves
+                // without overwhelming the picture.
+                // The veil still hides the stars through the occluder
+                // above, but it never tints over them: a star in front of the veil keeps its own
+                // color, which is how the star field reads as the front layer.
+                float veilBand = floor(veil * 3.0 + 0.5);
+                // The gain scales the color, so hue and saturation stay the family's own: a navy
+                // sky grows navy clouds, a teal sky teal ones. A lift toward a pale color instead
+                // desaturated every family into the same gray.
+                float veilGain = 1.6 + 0.6 * (veilBand - 1.0);
+                float3 veilTint = _DeepTop.rgb * veilGain;
+                color = lerp(color, veilTint, step(0.5, veilBand) * (0.16 + 0.10 * veilBand));
 
                 float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
@@ -685,7 +753,11 @@ Shader "PixelEngine/Starfield Bake"
                 int nextStop = min(stop + 1, 7);
                 float3 nebula = lerp(ramp[stop], ramp[nextStop], stopFrac);
                 float tone = Bands(density, _NebulaBands);
-                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4));
+                // Feather the brown body's outer edge: a smooth copy of the raw density adds a
+                // faint band color where the stepped tone has not landed yet, weighted to the
+                // edge, so the boundary fades into the sky instead of cutting on a plateau ring.
+                float edgeFeather = saturate(density) * edgeProx * 0.32;
+                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4 + edgeFeather * (1.0 - tone * _NebulaCover * 1.4)));
                 // The compressed wall tips warm: the rim boost leans the band's own color toward
                 // the pocket's ionization tint, so the shock cliff reads warm where the gas
                 // compresses without drawing a separate ring over the nebula.
@@ -718,7 +790,7 @@ Shader "PixelEngine/Starfield Bake"
                 // BG11c occlusion and crowding, read before the star sum: clouds and nebula gas
                 // hide stars, galaxies crowd them. The galaxy visuals still draw on top of the
                 // stars afterwards, so a crowded galaxy reads as a galaxy, not as a star field.
-                float occluder = saturate(tone * _NebulaCover * 1.4);
+                float occluder = saturate(tone * _NebulaCover * 1.4 + veilOcclusion);
                 float galaxyBoost = 0.0;
                 float spiralBoost = 0.0;
                 int galaxyCount = (int)_GalaxyCount;
@@ -783,48 +855,6 @@ Shader "PixelEngine/Starfield Bake"
                     spiralBoost = max(spiralBoost, armThin * footprint);
                 }
 
-                // BG11c-2: the secondary emission veil covers the whole strip like a dust layer:
-                // one noise veil, lower in density and softer than the band, thinned where the
-                // band stands, and its hue drifts across the sky between three seed tints. The veil
-                // still hides the stars beneath it, at the veil's own density.
-                float2 veilCount = CountFor(0.006);
-                float2 veilCountFine = CountFor(0.017);
-                float veilMass = ValueNoise(field * (veilCount / _FieldDims.xy) + 29.0, veilCount, 51);
-                float veilWisp = ValueNoise(field * (veilCountFine / _FieldDims.xy) + 7.3, veilCountFine, 52);
-                float veil = saturate(veilMass * 1.25 - 0.55);
-                veil *= 0.7 + 0.3 * veilWisp;
-                veil *= 1.0 - _SecondaryBandThin * bandMask;
-                // BG13c: the veil quantizes to flat plateaus, the same treatment the dust
-                // silhouettes take, so the gas reads as stepped slabs instead of one smooth wash.
-                // The quantization lands before the occluder folds it in, so the star hiding
-                // steps on the same plateaus the tint draws on.
-                veil = floor(veil * 4.0 + 0.5) / 4.0;
-                occluder = saturate(occluder + veil * _SecondaryCloud);
-
-                // BG13c: the veil composites behind the stars, over the sky, before the star sum.
-                // The hue drift reads a second low-frequency noise, so one stretch of sky carries
-                // one secondary endpoint and the next drifts to another. The veil color follows
-                // the steps: the gradient runs from the primary color under the veil to that
-                // secondary endpoint, and each quantized plateau lands on its own band of it, so
-                // the slab shows distinct color bands instead of one flat tint. The veil still
-                // hides the stars through the occluder above, but it never tints over them: a
-                // star in front of the veil keeps its own color, which is how the star field
-                // reads as the front layer.
-                // The endpoint drift quantizes with the bands: the hue noise steps into discrete
-                // zones, and each zone answers one mix of the recipe's tints, so no smooth blend
-                // crosses a veil band and every slab draws whole colors.
-                float veilHue = ValueNoise(field * (veilCount / _FieldDims.xy) + 41.0, veilCount, 53);
-                float veilHueQ = floor(veilHue * 4.0) / 3.0;
-                float3 veilSecondary = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHueQ));
-                veilSecondary = lerp(veilSecondary, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHueQ));
-                // One color per band, the way the nebula's quantized tone picks its ramp stop:
-                // the plateau's index picks a stop on the gradient that runs from the sky's deep
-                // primary color to the seed's secondary endpoint, and the stop draws at one cover
-                // weight. Each band is one flat color, and the bands step along the gradient.
-                float veilBand = floor(veil * 4.0 + 0.5);
-                float3 veilTint = lerp(deepColor, veilSecondary, veilBand * 0.25);
-                color = lerp(color, veilTint, step(0.5, veilBand) * saturate(_SecondaryCloud * 3.0));
-
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
                 // The nebula band hides its stars: deep in the band the density falls to a tenth,
@@ -880,7 +910,8 @@ Shader "PixelEngine/Starfield Bake"
                 // The debug views answer one intermediate as color, so a probe reads the picture's
                 // own stages instead of guessing at them: 1 the gradient tone, 2 the band mask, 3
                 // the density, 4 the coverage tone, 5 the star sum, 6 the deep-space color before
-                // the nebula and the dust touch it. Zero answers the picture whole.
+                // the nebula and the dust touch it, 7 the veil's quantized plateau weight. Zero
+                // answers the picture whole.
                 if (_DebugView > 0.5)
                 {
                     float3 view = float3(0.0, 0.0, 0.0);
@@ -890,6 +921,7 @@ Shader "PixelEngine/Starfield Bake"
                     else if (_DebugView < 4.5) { view = float3(tone, tone, tone); }
                     else if (_DebugView < 5.5) { view = saturate(stars); }
                     else if (_DebugView < 6.5) { view = deepColor; }
+                    else if (_DebugView < 7.5) { view = float3(veil, veil, veil); }
                     return float4(view, 1.0);
                 }
 
