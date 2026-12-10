@@ -810,9 +810,13 @@ Shader "PixelEngine/Starfield Bake"
                 // hides the stars through the occluder above, but it never tints over them: a
                 // star in front of the veil keeps its own color, which is how the star field
                 // reads as the front layer.
+                // The endpoint drift quantizes with the bands: the hue noise steps into discrete
+                // zones, and each zone answers one mix of the recipe's tints, so no smooth blend
+                // crosses a veil band and every slab draws whole colors.
                 float veilHue = ValueNoise(field * (veilCount / _FieldDims.xy) + 41.0, veilCount, 53);
-                float3 veilSecondary = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHue));
-                veilSecondary = lerp(veilSecondary, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
+                float veilHueQ = floor(veilHue * 4.0) / 3.0;
+                float3 veilSecondary = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHueQ));
+                veilSecondary = lerp(veilSecondary, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHueQ));
                 // One color per band, the way the nebula's quantized tone picks its ramp stop:
                 // the plateau's index picks a stop on the gradient that runs from the sky's deep
                 // primary color to the seed's secondary endpoint, and the stop draws at one cover
