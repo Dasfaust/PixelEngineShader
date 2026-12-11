@@ -11,3 +11,7 @@ A URP Forward+/SRP Batcher/DOTS instancing compatible PBR-esque toon shader made
 * Emission support
 * Robust per-object outlines; edge and inner colors, lighting support, multiple blending modes, and emission support
 * Transparency, billboarding, and foliage support
+
+## Viewport sampling
+
+`PixelEngineSubpixelViewport` samples on the source texture's texel grid with `BilinearPointSampling`. The world viewport crops `_EdgeMargin` texels on each edge and applies `_SubPixelOffset`. The `_ATLASED` variant ignores both properties. `_AtlasSlide` moves the read window across the atlas without moving the texel grid.
