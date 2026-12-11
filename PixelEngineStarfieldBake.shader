@@ -38,7 +38,11 @@ Shader "PixelEngine/Starfield Bake"
     // BG13 refinements: the cavity anchors to the band's spine and carves its wall with a
     // two-octave domain warp; its rim stands only on the downstream side of the pocket's shock,
     // broken by a filament noise, and works on the band's own density — the core subtracts gas and
-    // the rim adds a noisy boost — instead of drawing a ring over the nebula. The nebula band walks
+    // the rim adds a stepped boost — instead of drawing a ring over the nebula. The rim's visible
+    // contribution lands in discrete levels, an off level plus a dim shoulder, a brighter crest, and
+    // occasional hot knots, in both routes it draws on — the density boost and the rim tint — while
+    // the wall's silhouette, the shock side, the filament breakup, and the nadir softening stay
+    // smooth, so the rim reads as a stepped ionization front instead of a smooth glow. The nebula band walks
     // a four-octave filament field, its edges wander on their own noise, and a broad temperature
     // field re-ranges how far each region of sky walks the ramp. The dust silhouettes quantize to
     // flat plateaus, and the secondary veil composites behind the stars instead of over them. The
@@ -123,7 +127,7 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
-        _DebugView("Debug view (0 = the picture)", Range(0, 6)) = 0
+        _DebugView("Debug view (0 = the picture)", Range(0, 8)) = 0
     }
 
     SubShader
@@ -766,11 +770,30 @@ Shader "PixelEngine/Starfield Bake"
                 color = lerp(color, silhouette, dust);
 
                 // The cavity compresses the band's own gas: the core subtracts density inside the
-                // pocket, and the rim adds a noisy boost where the wall stands against fresh gas.
-                // The rim boost carries the detail field's filaments and the directional breakup,
-                // so the compressed wall reads as the band's brightest gas in the band's own ramp
-                // language.
-                float rimBoost = rimAcc * detail * _CavityRim * 1.8 * lerp(1.0, 0.45, nadir);
+                // pocket, and the rim adds a stepped boost where the wall stands against fresh gas.
+                // The stepped ionization rim: the rim's visible contribution quantizes to discrete
+                // levels before it draws anywhere. The smooth rim shape — the warped wall, the shock
+                // side, the filament breakup, the gas gate — crosses two thresholds that pick the
+                // level: the shoulder covers the wall's skirt, the crest a narrower, dimmer band at
+                // the wall's heart, and a sparse fine noise opens rare small knots inside the crest
+                // alone. The support weights and the output weights tune apart from each other: the
+                // thresholds sit high and the level weights sum to 0, 0.16, 0.46, and 0.68, so the
+                // rim adds a dim shoulder, a narrow less intense crest, and occasional knots instead
+                // of a broad blob. The level then draws on the
+                // density boost below and on the rim tint further down, so every route the rim draws
+                // on lands on the same plateaus, while the base gas, the ramp walk, and the final
+                // color stay continuous. The nadir pass keeps a smooth rimAcc density and tint path
+                // untouched — the stepped weights draw only on the yaw strip — so the top-down cell
+                // stays a smooth soft haze.
+                float rimShoulder = step(0.24, rimAcc);
+                float rimCrest = step(0.52, rimAcc);
+                float2 knotCount = max(breakCount * 3.0, float2(2.0, 2.0));
+                float knotNoise = ValueNoise(field * (knotCount / _FieldDims) + float2(63.1, 21.7), knotCount, 74);
+                float rimKnot = rimCrest * step(0.90, knotNoise);
+                float rimLevel = rimShoulder * 0.16 + rimCrest * 0.30 + rimKnot * 0.22;
+                float rimBoostStepped = rimLevel * detail * _CavityRim * 1.8;
+                float rimBoostSmooth = rimAcc * detail * _CavityRim * 1.8 * lerp(1.0, 0.45, nadir);
+                float rimBoost = rimBoostSmooth * nadir + rimBoostStepped * (1.0 - nadir);
                 float density = saturate(detail * bandMask - lane * _LaneDepth
                     - coreAcc * _CavityCore * lerp(1.0, 0.3, nadir))
                     + rimBoost;
@@ -798,10 +821,17 @@ Shader "PixelEngine/Starfield Bake"
                 // edge, so the boundary fades into the sky instead of cutting on a plateau ring.
                 float edgeFeather = saturate(density) * edgeProx * 0.32;
                 color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4 + edgeFeather * (1.0 - tone * _NebulaCover * 1.4)));
-                // The compressed wall tips warm: the rim boost leans the band's own color toward
-                // the pocket's ionization tint, so the shock cliff reads warm where the gas
-                // compresses without drawing a separate ring over the nebula.
-                color = lerp(color, _CavityRimColor.rgb, saturate(rimBoost) * 0.45);
+                // The compressed wall tips warm: the stepped rim level leans the band's own color
+                // toward the pocket's ionization tint, so the shock cliff reads warm where the gas
+                // compresses without drawing a separate ring over the nebula. The tint reads the
+                // same stepped level the density boost draws on, with its own lower output weight
+                // tuned apart from the density's, so the tint plateaus land under the density's and
+                // a knot tints warmest where it burns brightest. The nadir pass takes the original
+                // smooth tint path unchanged.
+                float rimTintStepped = saturate(rimLevel * detail * _CavityRim * 0.35);
+                float rimTintSmooth = saturate(rimBoostSmooth) * 0.45;
+                float rimTint = rimTintSmooth * nadir + rimTintStepped * (1.0 - nadir);
+                color = lerp(color, _CavityRimColor.rgb, rimTint);
 
                 // BG11c: open star clusters. Soft pockets where the star layers run denser and
                 // brighter, so rotating the strip reveals crowded regions between the quiet ones.
@@ -950,7 +980,8 @@ Shader "PixelEngine/Starfield Bake"
                 // The debug views answer one intermediate as color, so a probe reads the picture's
                 // own stages instead of guessing at them: 1 the gradient tone, 2 the band mask, 3
                 // the density, 4 the coverage tone, 5 the star sum, 6 the deep-space color before
-                // the nebula and the dust touch it, 7 the veil's quantized plateau weight. Zero
+                // the nebula and the dust touch it, 7 the veil's quantized plateau weight, and
+                // 8 the stepped rim level the density boost and the rim tint draw on. Zero
                 // answers the picture whole.
                 if (_DebugView > 0.5)
                 {
@@ -962,6 +993,7 @@ Shader "PixelEngine/Starfield Bake"
                     else if (_DebugView < 5.5) { view = saturate(stars); }
                     else if (_DebugView < 6.5) { view = deepColor; }
                     else if (_DebugView < 7.5) { view = float3(veil, veil, veil); }
+                    else if (_DebugView < 8.5) { view = float3(rimLevel, rimLevel, rimLevel); }
                     return float4(view, 1.0);
                 }
 
