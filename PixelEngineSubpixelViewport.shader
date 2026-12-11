@@ -7,6 +7,7 @@ Shader "PixelEngineSubpixelViewport"
         [Header(Viewport Properties)]
         _ZoomLevel("Zoom Level", float) = 1
         _SubPixelOffset("Subpixel UV Offset", vector) = (0, 0, 0, 0)
+        _EdgeMargin("Edge Margin (texels)", float) = 2
         [Toggle(_ATLASED)] _Atlased("Sample an Atlas Cell", float) = 0
         _AtlasSizeRange("Atlas Grid (x columns, y rows, z cell, w total)", vector) = (8, 2, 0, 16)
         _AtlasSlide("Atlas Slide (x fraction of a cell)", vector) = (0, 0, 0, 0)
@@ -66,6 +67,7 @@ Shader "PixelEngineSubpixelViewport"
                 float4 _Palette_TexelSize;
                 float _ZoomLevel;
                 float4 _SubPixelOffset;
+                float _EdgeMargin;
                 float4 _AtlasSizeRange;
                 float4 _AtlasSlide;
                 float _AtlasCellAspect;
@@ -97,7 +99,13 @@ Shader "PixelEngineSubpixelViewport"
 
             half4 frag(Varyings varyings) : SV_Target
             {
-                float2 adjustedUv = ((varyings.uv - 0.5) / _ZoomLevel + 0.5);
+                // The render texture carries a margin of _EdgeMargin texels on every
+                // edge: the camera renders a wider region and the screen maps the clean
+                // inner window. The atlased background reads the atlas, which carries no
+                // margin, so its window skips the margin math; the world viewport reads
+                // its own render texture and keeps it.
+                float2 windowSize = 1.0 - 2.0 * _EdgeMargin * _MainTex_TexelSize.xy;
+                float2 adjustedUv = ((varyings.uv - 0.5) / _ZoomLevel * windowSize + 0.5) + _SubPixelOffset.xy;
                 // The atlased toggle carries the viewport UV into the selected atlas
                 // cell with the refactored AtlasUV, then the original snap-and-ramp
                 // answers the atlas UV. The world viewport keeps the toggle off and
@@ -126,7 +134,8 @@ Shader "PixelEngineSubpixelViewport"
                 float2 windowUv = cellBox.xy + adjustedUv * cellBox.zw;
                 float2 sampledUv = BilinearPointSamplingBox(windowUv, cellBox, _MainTex_TexelSize);
 #else
-                float2 sampledUv = BilinearPointSampling(adjustedUv, _MainTex_TexelSize);
+                float4 box = float4(_EdgeMargin * _MainTex_TexelSize.xy, windowSize);
+                float2 sampledUv = BilinearPointSamplingBox(adjustedUv, box, _MainTex_TexelSize);
 #endif
                 half4 originalColor = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex,
                     sampledUv, ddx(adjustedUv), ddy(adjustedUv));
