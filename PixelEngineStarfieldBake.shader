@@ -29,10 +29,20 @@ Shader "PixelEngine/Starfield Bake"
     // and the shader's own band machinery blends between them, so the picture flows with the
     // palette instead of matching it texel for texel.
     //
-    // Every field lattice wraps at the bake target: the sky wash, the spine wave, the warp, and the
-    // dust lane all read periodic coordinates, so the strip's right edge sits beside its left edge at
-    // every seed. The spine is a great-circle wave, y center as a sine of the strip fraction, because
-    // a tilted straight line across the strip cannot wrap.
+    // Every field lattice wraps at the bake target: the sky wash, the spine wave, the warp, the band
+    // edge wander, the temperature split, the cavity carve, and the dust lane all read periodic
+    // coordinates, so the strip's right edge sits beside its left edge at every seed. The spine is a
+    // great-circle wave, y center as a sine of the strip fraction, because a tilted straight line
+    // across the strip cannot wrap.
+    //
+    // BG13 refinements: the cavity anchors to the band's spine and carves its wall with a
+    // two-octave domain warp; its rim stands only on the downstream side of the pocket's shock,
+    // broken by a filament noise, and works on the band's own density — the core subtracts gas and
+    // the rim adds a noisy boost — instead of drawing a ring over the nebula. The nebula band walks
+    // a four-octave filament field, its edges wander on their own noise, and a broad temperature
+    // field re-ranges how far each region of sky walks the ramp. The dust silhouettes quantize to
+    // flat plateaus, and the secondary veil composites behind the stars instead of over them. The
+    // galaxies stratify into azimuth bands and stay out of the cavity pockets.
 
     Properties
     {
@@ -59,6 +69,8 @@ Shader "PixelEngine/Starfield Bake"
         _NebulaRidgeMix("Ridge mix (smooth to ridged)", Range(0, 1)) = 0.5
         _NebulaDustScale("Dust lane scale (x)", Range(0.2, 1.5)) = 0.6
         _NebulaWarp("Domain warp (field pixels)", float) = 8
+        _NebulaEdgeWarp("Edge wander (field pixels)", Range(0, 120)) = 40
+        _NebulaTempSplit("Temperature split", Range(0, 1)) = 0.5
         _NebulaFloor("Detail floor", Range(0, 0.9)) = 0.28
         _NebulaContrast("Detail contrast", Range(0.5, 6)) = 2.6
         _NebulaBands("Density bands", Range(2, 32)) = 6
@@ -75,9 +87,12 @@ Shader "PixelEngine/Starfield Bake"
         _DustTint("Dust silhouette tint", Color) = (0.224, 0.122, 0.129, 1)
         _LaneScale("Dust lane scale (per field pixel)", float) = 0.055
         _LaneDepth("Dust lane depth", Range(0, 1)) = 0.6
+        _DustQuant("Dust quantize (0 = smooth)", Range(0, 8)) = 4
         _CavityCount("Ionization cavities", Range(0, 3)) = 2
         _CavityRadius("Cavity radius (x cell height)", Range(0.08, 0.4)) = 0.22
         _CavityWobble("Cavity wall wobble", Range(0, 1)) = 0.5
+        _CavityCarve("Density carve", Range(0, 1)) = 0.6
+        _CavityShock("Shock rim asymmetry", Range(0, 1)) = 0.55
         _CavityCore("Cavity core fill", Range(0, 1)) = 0.6
         _CavityRim("Cavity rim weight", Range(0, 1)) = 0.75
         _CavityRimColor("Cavity rim color", Color) = (0.878, 0.455, 0.22, 1)
@@ -153,6 +168,8 @@ Shader "PixelEngine/Starfield Bake"
                 float _NebulaRidgeMix;
                 float _NebulaDustScale;
                 float _NebulaWarp;
+                float _NebulaEdgeWarp;
+                float _NebulaTempSplit;
                 float _NebulaFloor;
                 float _NebulaContrast;
                 float _NebulaBands;
@@ -169,9 +186,12 @@ Shader "PixelEngine/Starfield Bake"
                 float4 _DustTint;
                 float _LaneScale;
                 float _LaneDepth;
+                float _DustQuant;
                 float _CavityCount;
                 float _CavityRadius;
                 float _CavityWobble;
+                float _CavityCarve;
+                float _CavityShock;
                 float _CavityCore;
                 float _CavityRim;
                 float4 _CavityRimColor;
@@ -249,19 +269,20 @@ Shader "PixelEngine/Starfield Bake"
                 return max(round(_FieldDims.xy * scale), float2(2.0, 2.0));
             }
 
-            // Filamentary FBM: three octaves of value noise on integer cell counts that double
+            // Filamentary FBM: four octaves of value noise on integer cell counts that double
             // each octave, each octave read either smooth or ridged, 1 - abs(2n - 1), and the mix
             // between the two reads one knob. The smooth octaves carry the cloud mass and the
             // ridged octaves carry the filament wisps, so a full ridge at a small scale reads as
-            // chaos rather than as a nebula. Each octave reads its own hash salt and its own
-            // lattice origin. The lattice counts come from CountFor, so the field wraps at the
-            // bake target.
+            // chaos rather than as a nebula. The fourth octave carries the finest wisp at a third
+            // of the third octave's weight, so the wisps break up without noise-ing the mass.
+            // Each octave reads its own hash salt and its own lattice origin. The lattice counts
+            // come from CountFor, so the field wraps at the bake target.
             float RidgedFBM(float2 coord, float scale, float mix)
             {
                 float sum = 0.0;
                 float amp = 0.55;
                 float norm = 0.0;
-                for (int octave = 0; octave < 3; ++octave)
+                for (int octave = 0; octave < 4; ++octave)
                 {
                     float2 count = CountFor(scale * exp2(octave));
                     float2 origin = float2(0.37 + 1.13 * octave, 0.71 + 0.83 * octave);
@@ -390,11 +411,51 @@ Shader "PixelEngine/Starfield Bake"
                         float p3 = 0.10 * _StarSizeMix;
                         float p2 = 0.25 * _StarSizeMix;
                         int kind = sizeRoll < p3 ? 2 : (sizeRoll < p2 + p3 ? 1 : 0);
+                        float heroRoll = Hash01(lattice, salt + 29);
 
-                        // Heroes ride a second per-star roll, so they spread over the strip instead
-                        // of clustering, and a third roll picks which of the three hero shapes a
+                        // Large stars never sit beside each other: a cell that rolls a large or
+                        // hero shape demotes to a single pixel when any of its eight neighbour
+                        // cells holds a large star, so every big star reads alone, the skip
+                        // treatment the stratified galaxy azimuths already carry.
+                        float heroFrac = _HeroFraction * _StarSizeMix;
+                        if (kind > 0 || heroRoll < heroFrac)
+                        {
+                            bool neighbourLarge = false;
+                            for (int ny = -1; ny <= 1; ++ny)
+                            {
+                                for (int nx = -1; nx <= 1; ++nx)
+                                {
+                                    if (nx == 0 && ny == 0)
+                                    {
+                                        continue;
+                                    }
+                                    int2 nl = WrapLattice(lattice + int2(nx, ny), count);
+                                    if (step(1.0 - present, Hash01(nl, salt + sub * 17)) < 0.5)
+                                    {
+                                        continue;
+                                    }
+                                    if (Hash01(nl, salt + 3) < p2 + p3 || Hash01(nl, salt + 29) < heroFrac)
+                                    {
+                                        neighbourLarge = true;
+                                        break;
+                                    }
+                                }
+                                if (neighbourLarge)
+                                {
+                                    break;
+                                }
+                            }
+                            if (neighbourLarge)
+                            {
+                                kind = 0;
+                                heroRoll = 0.0;
+                            }
+                        }
+
+                        // Heroes ride the second roll, so they spread over the strip instead of
+                        // clustering, and a third roll picks which of the three hero shapes a
                         // hero wears.
-                        float hero = step(1.0 - _HeroFraction * _StarSizeMix, Hash01(lattice, salt + 29));
+                        float hero = step(1.0 - heroFrac, heroRoll);
                         kind = (int)lerp((float)kind, 3.0 + floor(Hash01(lattice, salt + 31) * 3.0), hero);
                         kind = min(kind, 5);
 
@@ -491,7 +552,26 @@ Shader "PixelEngine/Starfield Bake"
                 float2 bandCount = CountFor(_NebulaScale * 0.2);
                 float bandWidth = _NebulaWidth * (1.0 + _NebulaWarp * 0.02 *
                     (ValueNoise(centered * (bandCount / fieldDims) - 5.1, bandCount, 6) - 0.5));
-                float bandMask = saturate(1.0 - abs(across) / max(bandWidth, 1.0));
+                // The band edge wanders on its own wrapped noise: the across-band distance shifts
+                // before the mask reads it, so the band's borders snake instead of tracing one
+                // smooth function of the spine, and the skirt follows the same shift so the falloff
+                // stays hugging the edge.
+                float2 edgeCount = CountFor(_NebulaScale * 0.12);
+                float edgeWarp = (ValueNoise(centered * (edgeCount / fieldDims) + 21.7, edgeCount, 14) - 0.5)
+                    * _NebulaEdgeWarp;
+                // The brown body's outer edge read as long continuous blocky strips: the mask's
+                // iso-contours run parallel to the spine. A finer breakup warp, weighted to the
+                // outer edge where the brown meets the sky, breaks those contours into lobes and
+                // inlets. The weight falls to zero inside the band, so the interior keeps its
+                // standing shape.
+                float2 edgeBreakCount = CountFor(_NebulaScale * 0.5);
+                float bandAcrossBase = across + edgeWarp;
+                float edgeProx = saturate(abs(bandAcrossBase) / max(bandWidth, 1.0));
+                float edgeBreak = (ValueNoise(centered * (edgeBreakCount / fieldDims) + 47.3,
+                    edgeBreakCount, 16) - 0.5)
+                    * _NebulaEdgeWarp * 1.3 * edgeProx * edgeProx;
+                float bandAcross = bandAcrossBase + edgeBreak;
+                float bandMask = saturate(1.0 - abs(bandAcross) / max(bandWidth, 1.0));
                 bandMask = bandMask * bandMask * (3.0 - 2.0 * bandMask);
 
                 // The ramp the nebula color walks: eight palette stops, dense edge to bright core.
@@ -508,9 +588,66 @@ Shader "PixelEngine/Starfield Bake"
                 // The band's edge blends into the sky: a wide skirt of the ramp's edge color,
                 // quantized to two steps, so the boundary reads as a falloff instead of a cut.
                 // A picture read called the band edges too contrast-y against the sky.
-                float skirt = saturate(1.0 - abs(across) / max(bandWidth * 2.6, 1.0));
+                float skirt = saturate(1.0 - abs(bandAcross) / max(bandWidth * 2.6, 1.0));
                 skirt = skirt * skirt * (3.0 - 2.0 * skirt);
                 color = lerp(color, ramp[0], Bands(skirt * _EdgeBlend, 2.0));
+
+                // BG11c-2: the secondary veil covers the whole strip like the band's own gas at
+                // background scale: the same filament language at several times the band's feature
+                // size, spread across the whole sky, and paler than the band so it reads as a
+                // background fixture instead of a second nebula. The veil thins where the band
+                // stands and hides the stars beneath it at its own density.
+                // The domain warp: two wrapped noise channels shift the sample before the mass
+                // reads it, so the clouds lose the round blob read of a plain noise threshold and
+                // gain the feathery, wind-carved edges of the band's own gas.
+                float2 veilWarpCount = CountFor(0.008);
+                float2 veilWarp = (float2(
+                    ValueNoise(field * (veilWarpCount / _FieldDims.xy) + 17.3, veilWarpCount, 56),
+                    ValueNoise(field * (veilWarpCount / _FieldDims.xy) + 27.9, veilWarpCount, 57)) - 0.5) * 60.0;
+                float2 veilField = field + veilWarp;
+                // The mass stacks five cloud layers, one ridged filament field at each scale, and
+                // the weights fall as the scales rise: the coarse layers carry the cloud's shape
+                // and each finer layer breaks the edge of the layer below it. Every scale stays
+                // coarser than the band's own detail scale, so the clouds read larger than the
+                // band's filaments at every octave.
+                float veilMass = RidgedFBM(veilField, 0.004, 0.35) * 0.34
+                    + RidgedFBM(veilField, 0.007, 0.35) * 0.26
+                    + RidgedFBM(veilField, 0.012, 0.35) * 0.18
+                    + RidgedFBM(veilField, 0.020, 0.35) * 0.13
+                    + RidgedFBM(veilField, 0.032, 0.45) * 0.09;
+                // A wide smoothstep ramp over the mass's own span: the cloud's edge fades across
+                // a broad band of mass values, so the fringe reads as haze rather than a hard cut.
+                float veil = smoothstep(0.47, 0.64, veilMass);
+                veil *= 1.0 - _SecondaryBandThin * bandMask;
+                // BG13c: the veil quantizes to flat plateaus, the same treatment the dust
+                // silhouettes take, so the gas reads as stepped slabs instead of one smooth wash.
+                // The quantization lands before the occluder folds it in, so the star hiding
+                // steps on the same plateaus the color draws on.
+                veil = floor(veil * 3.0 + 0.5) / 3.0;
+                float veilOcclusion = veil * 0.35;
+
+                // BG13c: the veil composites over the sky and behind the nebula band and the
+                // stars: the band draws over the clouds, so the band's gas reads in front of the
+                // fixture, and a star in front of the veil keeps its own color.
+                // The veil's color grows out of the sky's own top color: the base brightens one
+                // step off _DeepTop, and each plateau climbs one more step, so the clouds always
+                // sit inside the family the seed's sky already carries — a blue sky grows blue
+                // clouds, a teal sky teal ones. The steps climb from the outer plateau to the
+                // inner one, so the cloud's core reads as the brightest gas of the fixture. The
+                // cover steps with the plateau too, so each band lands heavier than the one below
+                // and the stepping reads across the whole cloud. The covers stay low enough that
+                // the sky and the stars read through every band: the clouds outline themselves
+                // without overwhelming the picture.
+                // The veil still hides the stars through the occluder
+                // above, but it never tints over them: a star in front of the veil keeps its own
+                // color, which is how the star field reads as the front layer.
+                float veilBand = floor(veil * 3.0 + 0.5);
+                // The gain scales the color, so hue and saturation stay the family's own: a navy
+                // sky grows navy clouds, a teal sky teal ones. A lift toward a pale color instead
+                // desaturated every family into the same gray.
+                float veilGain = 1.6 + 0.6 * (veilBand - 1.0);
+                float3 veilTint = _DeepTop.rgb * veilGain;
+                color = lerp(color, veilTint, step(0.5, veilBand) * (0.16 + 0.10 * veilBand));
 
                 float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
@@ -520,22 +657,28 @@ Shader "PixelEngine/Starfield Bake"
                 // before the density drops to deep space. Its lattice reads the field's own
                 // periodic coordinates, so the lane wraps at the strip width instead of diverging
                 // across the seam.
-                // Ionization cavities: seeded pockets wind-carved into the band. The wrapped
-                // horizontal distance keeps a pocket whole across the strip seam, and a low noise
-                // wobble makes the wall irregular. The core fill clears the dust inside a pocket
-                // and pulls toward the ramp's pale stops; the rim reads as a warm ionization wall
-                // where the distance crosses one. The nadir pass carries no crisp rims: the star
-                // strength is zero there, and the wall widens and dims so the top-down cell stays
-                // soft haze.
+                // Ionization cavities: seeded pockets carved into the band's gas. Each pocket's
+                // center rides the spine wave with a small jitter, so a wall never floats in empty
+                // sky. The wall runs on a two-octave domain warp of the radial coordinate, so it
+                // breaks out of a circle in every direction, and the carve noise scales the radius
+                // into lobes. One side of each pocket carries the shock: the rim stands bright and
+                // full downstream, where the pocket's expansion meets fresh gas, and fades to
+                // nothing upstream, where it opens into space. A filament noise breaks the cliff so
+                // it reads in chunks instead of one unbroken circle, and a gas gate holds the wall
+                // inside the band's gas. The pocket works on the band's own density: the core
+                // subtracts gas and the rim adds a noisy boost, so the compression reads inside
+                // the nebula instead of drawing a ring over it. The nadir pass carries no crisp
+                // walls: the rim widens and dims so the top-down cell stays soft haze.
                 float coreAcc = 0.0;
                 float rimAcc = 0.0;
-                float ringT = 0.0;
-                float ringGuard = 0.0;
-                float pocketMask = 0.0;
+                float2 cavPos[3];
+                float cavRad[3];
                 int cavityCount = (int)_CavityCount;
                 float2 wobbleCount = CountFor(0.02);
+                float2 carveCount = CountFor(0.012);
+                float2 breakCount = CountFor(0.06);
                 float nadir = 1.0 - step(0.001, _StarStrength);
-                float rimWidth = lerp(0.18, 0.9, nadir);
+                float rimWidth = lerp(0.30, 0.9, nadir);
                 for (int c = 0; c < 3; ++c)
                 {
                     if (c >= cavityCount)
@@ -543,39 +686,66 @@ Shader "PixelEngine/Starfield Bake"
                         break;
                     }
 
+                    // The pocket anchors to the spine: its center sits on the band's center line
+                    // with a small jitter across the band's width.
+                    float jitter = (Hash01(int2(c, _Seed), 77) - 0.5) * _NebulaWidth;
                     float2 center = float2(
                         Hash01(int2(c, _Seed), 71) * _FieldDims.x,
-                        (0.30 + 0.40 * Hash01(int2(c, _Seed), 73)) * _FieldDims.y);
+                        yCenter + 0.5 * _FieldDims.y + jitter);
                     float radius = max(_CavityRadius * _FieldDims.y * (0.7 + 0.6 * Hash01(int2(c, _Seed), 79)), 8.0);
+                    cavPos[c] = center;
+                    cavRad[c] = radius;
                     float2 delta = field - center;
                     delta.x -= round(delta.x / _FieldDims.x) * _FieldDims.x;
-                    float wobble = (ValueNoise(field * (wobbleCount / _FieldDims) + float2(c * 3.1, 1.7), wobbleCount, 40 + c) - 0.5) * _CavityWobble;
-                    float dist = length(delta) / radius + wobble;
-                    // The bubble reaches toward the ring: its fade ends at 0.80, close to the
-                    // ring's inner edge, so the gap between the gas cloud and the ring stays short.
-                    coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.80, dist));
-                    // The pocket mask holds cleared space across the bubble, the dust gap, and the
-                    // ring, then fades out just past the ring's outer edge: the nebula resumes a
-                    // step beyond the ring instead of under it, so the ring reads in cleared space
-                    // and the band stays out of the pocket's noise.
-                    pocketMask = max(pocketMask, 1.0 - smoothstep(1.0 + rimWidth, 1.25 + rimWidth, dist));
-                    float rimThis = saturate(1.0 - abs(dist - 1.0) / rimWidth);
-                    if (rimThis > rimAcc)
-                    {
-                        rimAcc = rimThis;
-                        ringT = saturate((dist - (1.0 - rimWidth)) / (2.0 * rimWidth));
-                    }
 
-                    // The guard runs wider than the band: a dust margin on both sides of any ring,
-                    // so a bubble meets the wall at a trench instead of running through its soft
-                    // edges and reading as a cloud crossing a ring.
-                    ringGuard = max(ringGuard, saturate(1.0 - abs(dist - 1.0) / (rimWidth + 0.35)));
+                    // The shock direction comes first: the domain warp and the bubble offset read
+                    // it.
+                    float shockAngle = Hash01(int2(c, _Seed), 83) * tau;
+                    float2 shockDir = float2(cos(shockAngle), sin(shockAngle));
+
+                    // The 2D domain warp: two noise channels shift the radial coordinate on both
+                    // axes at two octaves, so the wall runs in lobes, inlets, and hooks in every
+                    // direction instead of a wobbled circle.
+                    float2 warpSource = field * (wobbleCount / _FieldDims) + float2(c * 5.7, 1.7);
+                    float2 wallWarp = float2(
+                        ValueNoise(warpSource, wobbleCount, 40 + c),
+                        ValueNoise(warpSource + 7.9, wobbleCount, 42 + c)) - 0.5;
+                    wallWarp += (float2(
+                        ValueNoise(warpSource * 2.0 + 3.1, max(wobbleCount * 2.0, 2.0), 45 + c),
+                        ValueNoise(warpSource * 2.0 + 11.3, max(wobbleCount * 2.0, 2.0), 46 + c)) - 0.5) * 0.5;
+                    delta += wallWarp * radius * _CavityWobble * 0.9;
+
+                    // The density carve: a second wrapped noise field scales the radial distance,
+                    // so the pocket reads as gas the density field carved rather than a punched
+                    // hole.
+                    float carve = 1.0 + (ValueNoise(field * (carveCount / _FieldDims) + float2(3.3, 8.8) + c * 1.9, carveCount, 60 + c) - 0.5)
+                        * _CavityCarve * 1.4;
+
+                    float2 unit = delta / radius;
+                    // The shock term clamps to one radius: the raw dot product runs unbounded far
+                    // from the pocket, and an unclamped downstream stretch shrinks the distance
+                    // across half the sky, so the pocket grows into columns of blobs instead of a
+                    // wall around one pocket.
+                    float along = clamp(dot(unit, shockDir), -1.0, 1.0);
+                    float stretch = max(1.0 + _CavityShock * 0.5 * along, 0.5);
+                    float dist = length(unit) / max(carve, 0.2) / stretch;
+
+                    // The bubble rides the calm side, offset opposite the shock direction, so it
+                    // never sits centered in the wall it lights.
+                    float2 coreDelta = delta + shockDir * radius * _CavityShock * 0.30;
+                    float coreDist = length(coreDelta / radius) / max(carve, 0.2);
+                    coreAcc = max(coreAcc, 1.0 - smoothstep(0.45, 0.80, coreDist));
+
+                    // The rim stands where the wall crosses one, weighted by the side: full
+                    // downstream, thinning to nothing upstream, where the pocket opens into space.
+                    // The filament noise breaks the cliff into chunks, and the gas gate holds the
+                    // wall inside the band's gas.
+                    float wall = saturate(1.0 - abs(dist - 1.0) / max(rimWidth * stretch, 0.05));
+                    float side = smoothstep(-0.85, 0.35, along);
+                    float fil = ValueNoise(field * (breakCount / _FieldDims) + float2(c * 2.3, 9.1), breakCount, 48 + c);
+                    float rimThis = wall * (0.12 + 0.88 * side) * (0.35 + 0.65 * fil);
+                    rimAcc = max(rimAcc, rimThis * smoothstep(0.1, 0.5, bandMask));
                 }
-
-                // Where the pocket stands, the nebula stops behind it: the exclusion kills the
-                // nebula's color inside the pocket and at its wall, and the pocket draws its own
-                // filament ring and gas bubble in the nebula's language instead.
-                float exclusion = max(pocketMask, rimAcc);
 
                 float laneNoise = RidgedFBM(centered + warp * 0.5, _LaneScale * _NebulaDustScale * 0.5, _NebulaRidgeMix);
                 float lane = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 1.3) * bandMask;
@@ -584,64 +754,54 @@ Shader "PixelEngine/Starfield Bake"
                 // brightened umber, so the dust reads as a warm brown pillar at a readable weight.
                 // A gamut read called the dust missing or too thin on most seeds: the ridge crest
                 // was narrow, the silhouette too dark against dark pockets, and the umber too shy.
+                // The dust weight quantizes to flat plateaus, so the pillar carries stepped tones
+                // like the sky's own bands instead of one smooth gradient.
                 float dust = saturate(lane * _LaneDepth);
+                if (_DustQuant > 0.5)
+                {
+                    float dustSteps = max(_DustQuant, 2.0);
+                    dust = floor(dust * dustSteps + 0.5) / dustSteps;
+                }
                 float3 silhouette = lerp(color * 0.45, _DustTint.rgb, 0.7);
                 color = lerp(color, silhouette, dust);
 
-                // The cavity carves the gas: inside a pocket the density falls, so the gas
-                // thins away and the dust backing shows through, and the pocket darkens the way
-                // the band darkens instead of sitting on it as a separate object.
-                float density = saturate(detail * bandMask - lane * _LaneDepth)
-                    * (1.0 - coreAcc * _CavityCore * lerp(1.0, 0.3, nadir));
+                // The cavity compresses the band's own gas: the core subtracts density inside the
+                // pocket, and the rim adds a noisy boost where the wall stands against fresh gas.
+                // The rim boost carries the detail field's filaments and the directional breakup,
+                // so the compressed wall reads as the band's brightest gas in the band's own ramp
+                // language.
+                float rimBoost = rimAcc * detail * _CavityRim * 1.8 * lerp(1.0, 0.45, nadir);
+                float density = saturate(detail * bandMask - lane * _LaneDepth
+                    - coreAcc * _CavityCore * lerp(1.0, 0.3, nadir))
+                    + rimBoost;
 
                 // The nebula color walks the ramp: the density sets the position along the eight
                 // stops and the color blends between the two stops around it, so the band flows in
                 // the palette family. The coverage reads the quantized tone, so the band's edge
                 // still steps.
+                // The temperature split: a broad wrapped noise over the sky re-ranges how far each
+                // region walks the ramp. Hot regions run the full walk to the bright core, cold
+                // regions top out at a mid stop, so one band carries warm and cool stretches
+                // instead of one uniform ramp everywhere.
+                float2 tempCount = CountFor(0.0011);
+                float tempNoise = ValueNoise(field * (tempCount / fieldDims) + 33.1, tempCount, 55);
+                float segSpan = lerp(7.0, lerp(4.5, 7.0, tempNoise), _NebulaTempSplit);
                 float t = saturate(density);
-                float seg = t * 7.0;
+                float seg = t * segSpan;
                 int stop = (int)floor(seg);
                 float stopFrac = seg - (float)stop;
                 int nextStop = min(stop + 1, 7);
                 float3 nebula = lerp(ramp[stop], ramp[nextStop], stopFrac);
                 float tone = Bands(density, _NebulaBands);
-                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4) * (1.0 - exclusion));
-
-                // The wall draws the nebula's own filament language in a ring: the ridged detail
-                // field picks where the ring burns bright and where the dust backing shows
-                // through, quantized so the ring steps like the band. The center carries a gas
-                // bubble, dimmer than the band's brightest filaments and tinted by the rim color,
-                // so the pocket reads as a bubble in the band rather than a hole punched in it.
-                float wallFil = Bands(rimAcc * (0.35 + 0.65 * detail), 4.0);
-                // The ring melts into its neighborhood: its weight eases in from the band's inner
-                // edge and out at the outer one, so the boundary reads as a blend instead of a cut,
-                // and the brightest ridges tip into the next ramp stop so the ring carries light.
-                float wallEdge = smoothstep(0.05, 0.4, rimAcc);
-                // Brighter highs and darker lows inside the family hue: the ridge runs from a mid
-                // stop to a bright stop as the density field rises, and the valleys darken below
-                // the dust backing. The pale stops stay out of the ring: a tip into them read as a
-                // hue change, red to yellow, rather than as light.
-                // The ring glows across its width: bright at the inner edge where the pocket's
-                // light would strike it, falling to dark at the outer edge, with the density
-                // field's splotches riding on top of the radial fall.
-                // The fall runs in four discrete bands across the ring's width, the way the band's
-                // own tones are quantized: a smooth fall read as three tones and wanted a fourth.
-                float ringGlow = lerp(1.25, 0.55, min(floor(ringT * 4.0) / 3.0, 1.0));
-                float3 wallColor = lerp(ramp[3], ramp[5], smoothstep(0.35, 0.8, detail)) * ringGlow;
-                float valley = (1.0 - wallFil) * rimAcc * wallEdge;
-                color = lerp(color, color * 0.45, valley * 0.9);
-                color = lerp(color, wallColor, wallFil * _CavityRim * wallEdge * lerp(1.0, 0.4, nadir));
-                // The dust coverage extends onto the ring: the lane's ridged silhouettes, the same
-                // field the band's dust reads, run across the ring band, so the ring reads as
-                // dust-covered rock with the ionization glow between the ridges.
-                float ringDust = saturate((1.0 - abs(laneNoise * 2.0 - 1.0)) * 2.6 - 0.88) * rimAcc;
-                color = lerp(color, silhouette, ringDust * 0.65 * lerp(1.0, 0.5, nadir));
-                // The bubble yields to any ring that crosses it: where another pocket's wall
-                // stands, the bubble's fill holds off, so a crossing reads as one ring over dust
-                // instead of a gas cloud spilling through a wall.
-                float bubble = coreAcc * _CavityCore * 0.35 * (1.0 - ringGuard);
-                float3 bubbleColor = lerp(ramp[5], _CavityRimColor.rgb, 0.3);
-                color = lerp(color, bubbleColor, bubble * lerp(1.0, 0.3, nadir));
+                // Feather the brown body's outer edge: a smooth copy of the raw density adds a
+                // faint band color where the stepped tone has not landed yet, weighted to the
+                // edge, so the boundary fades into the sky instead of cutting on a plateau ring.
+                float edgeFeather = saturate(density) * edgeProx * 0.32;
+                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4 + edgeFeather * (1.0 - tone * _NebulaCover * 1.4)));
+                // The compressed wall tips warm: the rim boost leans the band's own color toward
+                // the pocket's ionization tint, so the shock cliff reads warm where the gas
+                // compresses without drawing a separate ring over the nebula.
+                color = lerp(color, _CavityRimColor.rgb, saturate(rimBoost) * 0.45);
 
                 // BG11c: open star clusters. Soft pockets where the star layers run denser and
                 // brighter, so rotating the strip reveals crowded regions between the quiet ones.
@@ -670,7 +830,7 @@ Shader "PixelEngine/Starfield Bake"
                 // BG11c occlusion and crowding, read before the star sum: clouds and nebula gas
                 // hide stars, galaxies crowd them. The galaxy visuals still draw on top of the
                 // stars afterwards, so a crowded galaxy reads as a galaxy, not as a star field.
-                float occluder = saturate(tone * _NebulaCover * 1.4);
+                float occluder = saturate(tone * _NebulaCover * 1.4 + veilOcclusion);
                 float galaxyBoost = 0.0;
                 float spiralBoost = 0.0;
                 int galaxyCount = (int)_GalaxyCount;
@@ -684,9 +844,37 @@ Shader "PixelEngine/Starfield Bake"
                         break;
                     }
 
-                    float yRoll = Hash01(int2(g, _Seed), 123);
-                    float gy = (yRoll < 0.5) ? (0.08 + 0.20 * yRoll * 2.0) : (0.75 + 0.20 * (yRoll - 0.5) * 2.0);
-                    gPos[g] = float2(Hash01(int2(g, _Seed), 121) * _FieldDims.x, gy * _FieldDims.y);
+                    // BG13d stratification: the azimuth draws from five bands, and each galaxy
+                    // lands in its band with a jitter, so the galaxy field reads as strata spread
+                    // across the sky instead of two random clumps at the poles.
+                    const float galaxyStrata = 5.0;
+                    float bandRoll = Hash01(int2(g, _Seed), 137);
+                    float stratum = floor(bandRoll * galaxyStrata);
+                    float gy = (stratum + 0.5) / galaxyStrata
+                        + (Hash01(int2(g, _Seed), 139) - 0.5) * (0.5 / galaxyStrata);
+                    float2 gpos = float2(Hash01(int2(g, _Seed), 121) * _FieldDims.x, gy * _FieldDims.y);
+                    // Cavity avoidance: a galaxy landing inside a pocket's safety ring steps off
+                    // the ring's outer edge on the vertical, so no galaxy sits in an ionization
+                    // bubble or on its shock wall.
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        if (c >= cavityCount)
+                        {
+                            break;
+                        }
+
+                        float2 away = gpos - cavPos[c];
+                        away.x -= round(away.x / _FieldDims.x) * _FieldDims.x;
+                        float safe = cavRad[c] * 1.45;
+                        if (length(away) < safe)
+                        {
+                            float side = away.y >= 0.0 ? 1.0 : -1.0;
+                            gpos.y = cavPos[c].y + side * safe;
+                            gpos.y = gpos.y - floor(gpos.y / _FieldDims.y) * _FieldDims.y;
+                        }
+                    }
+
+                    gPos[g] = gpos;
                     // The scale varies widely: the square of the roll keeps most galaxies small
                     // and lets a few run large.
                     float gScale = Hash01(int2(g, _Seed), 127);
@@ -706,19 +894,6 @@ Shader "PixelEngine/Starfield Bake"
                     float footprint = 1.0 - smoothstep(0.75, 1.0, t);
                     spiralBoost = max(spiralBoost, armThin * footprint);
                 }
-
-                // BG11c-2: the secondary emission veil covers the whole strip like a dust layer:
-                // one soft noise veil, lower in density and softer than the band, thinned where the
-                // band stands, and its hue drifts across the sky between three seed tints. The veil
-                // still hides the stars beneath it, at the veil's own density.
-                float2 veilCount = CountFor(0.006);
-                float2 veilCountFine = CountFor(0.017);
-                float veilMass = ValueNoise(field * (veilCount / _FieldDims.xy) + 29.0, veilCount, 51);
-                float veilWisp = ValueNoise(field * (veilCountFine / _FieldDims.xy) + 7.3, veilCountFine, 52);
-                float veil = saturate(veilMass * 1.25 - 0.55);
-                veil *= 0.7 + 0.3 * veilWisp;
-                veil *= 1.0 - _SecondaryBandThin * bandMask;
-                occluder = saturate(occluder + veil * _SecondaryCloud);
 
                 // Three star layers, slow and dense far away, fast and sparse near the camera.
                 // Clusters and galaxies crowd them; clouds and nebula gas hide them.
@@ -742,15 +917,6 @@ Shader "PixelEngine/Starfield Bake"
                 stars *= 1.0 - 0.7 * occluder;
 
                 color += stars * _StarStrength;
-
-                // BG11c-2: the veil draws over the sky and the stars, soft and transparent, so the
-                // gas reads as a layer in front of the field instead of a patch pinned to it. The
-                // hue drift reads a second low-frequency noise, so one stretch of sky carries one
-                // tint and the next drifts to another.
-                float veilHue = ValueNoise(field * (veilCount / _FieldDims.xy) + 41.0, veilCount, 53);
-                float3 veilTint = lerp(_SecondaryTint.rgb, _SecondaryTintB.rgb, smoothstep(0.2, 0.5, veilHue));
-                veilTint = lerp(veilTint, _SecondaryTintC.rgb, smoothstep(0.6, 0.85, veilHue));
-                color = lerp(color, veilTint, veil * _SecondaryCloud);
 
                 // BG11c: distant pixel galaxies draw on top of the stars: a bright core, a two-arm
                 // spiral with a tighter turn, and a quantized outer halo, away from the nebula
@@ -784,7 +950,8 @@ Shader "PixelEngine/Starfield Bake"
                 // The debug views answer one intermediate as color, so a probe reads the picture's
                 // own stages instead of guessing at them: 1 the gradient tone, 2 the band mask, 3
                 // the density, 4 the coverage tone, 5 the star sum, 6 the deep-space color before
-                // the nebula and the dust touch it. Zero answers the picture whole.
+                // the nebula and the dust touch it, 7 the veil's quantized plateau weight. Zero
+                // answers the picture whole.
                 if (_DebugView > 0.5)
                 {
                     float3 view = float3(0.0, 0.0, 0.0);
@@ -794,6 +961,7 @@ Shader "PixelEngine/Starfield Bake"
                     else if (_DebugView < 4.5) { view = float3(tone, tone, tone); }
                     else if (_DebugView < 5.5) { view = saturate(stars); }
                     else if (_DebugView < 6.5) { view = deepColor; }
+                    else if (_DebugView < 7.5) { view = float3(veil, veil, veil); }
                     return float4(view, 1.0);
                 }
 

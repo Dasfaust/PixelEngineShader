@@ -52,6 +52,7 @@ Shader "PixelEngine/Atlas UI Sample"
             CBUFFER_START(UnityPerMaterial)
                 float4 _MainTex_ST;
                 float4 _MainTex_TexelSize;
+                float4 _AtlasSizeRange;
                 // The uv region the screen reads, written by the drawing component
                 // next to the RawImage's uvRect. A zero size means no writer, and
                 // the box then answers the whole texture.
@@ -92,10 +93,8 @@ Shader "PixelEngine/Atlas UI Sample"
             half4 frag(Varyings varyings) : SV_Target
             {
                 float2 texelUv;
-                float4 box = (_RegionRect.z > 0.0 && _RegionRect.w > 0.0) ? _RegionRect
-                    : float4(0.0, 0.0, 1.0, 1.0);
                 #if defined(_TEXEL_BLEND)
-                    texelUv = BilinearPointSamplingUV(varyings.uv, box, _MainTex_TexelSize);
+                    texelUv = BilinearPointSampling(AtlasUV(varyings.uv, _AtlasSizeRange), _MainTex_TexelSize);
                 #else
                     texelUv = (floor(varyings.uv * _MainTex_TexelSize.zw) + 0.5) * _MainTex_TexelSize.xy;
                 #endif

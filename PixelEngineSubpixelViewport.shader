@@ -7,7 +7,10 @@ Shader "PixelEngineSubpixelViewport"
         [Header(Viewport Properties)]
         _ZoomLevel("Zoom Level", float) = 1
         _SubPixelOffset("Subpixel UV Offset", vector) = (0, 0, 0, 0)
-        _EdgeMargin("Edge Margin (texels)", float) = 2
+        [Toggle(_ATLASED)] _Atlased("Sample an Atlas Cell", float) = 0
+        _AtlasSizeRange("Atlas Grid (x columns, y rows, z cell, w total)", vector) = (8, 2, 0, 16)
+        _AtlasSlide("Atlas Slide (x fraction of a cell)", vector) = (0, 0, 0, 0)
+        _AtlasCellAspect("Atlas Cell Aspect (texels wide over texels tall)", float) = 1.7777778
 
         [Header(Color Options)]
         [NoScaleOffset] _Palette("Color Palette", 2D) = "white" { }
@@ -49,6 +52,7 @@ Shader "PixelEngineSubpixelViewport"
 
             #pragma shader_feature_local_fragment _ _ALPHA_CUTOUT
             #pragma shader_feature_local_fragment _ _QUANTIZE_COLORS
+            #pragma shader_feature_local_fragment _ _ATLASED
             #pragma shader_feature_local_fragment _QUANTIZE_SPACE_RGB _QUANTIZE_SPACE_CIELAB
 
             TEXTURE2D(_MainTex);
@@ -62,7 +66,9 @@ Shader "PixelEngineSubpixelViewport"
                 float4 _Palette_TexelSize;
                 float _ZoomLevel;
                 float4 _SubPixelOffset;
-                float _EdgeMargin;
+                float4 _AtlasSizeRange;
+                float4 _AtlasSlide;
+                float _AtlasCellAspect;
                 float _Cutoff;
             CBUFFER_END
 
@@ -70,12 +76,14 @@ Shader "PixelEngineSubpixelViewport"
             {
                 float4 positionOS : POSITION;
                 float2 uv : TEXCOORD0;
+                float4 color : COLOR;
             };
 
             struct Varyings
             {
                 float4 positionCS : SV_POSITION;
                 float2 uv : TEXCOORD0;
+                float4 color : COLOR;
             };
 
             Varyings vert(Attributes attributes)
@@ -83,29 +91,46 @@ Shader "PixelEngineSubpixelViewport"
                 Varyings varyings;
                 varyings.positionCS = TransformObjectToHClip(attributes.positionOS.xyz);
                 varyings.uv = TRANSFORM_TEX(attributes.uv, _MainTex);
+                varyings.color = attributes.color;
                 return varyings;
             }
 
             half4 frag(Varyings varyings) : SV_Target
             {
-                // The render texture carries a margin of _EdgeMargin texels on every
-                // edge: the camera renders a wider region, and the screen maps the
-                // clean inner window - floor(screen/divisor) texels wide, the clean
-                // downscale ratio. The window size in UV is 1 - 2 * margin / texels.
-                // Sampling lives inside real texels at every zoom, so the subpixel
-                // offset never slides the window past a texture edge: the 1:1 smear
-                // and the repeat wrap band are both gone, and the subpixel glide
-                // survives at 1:1. The camera code mirrors this window in the picking
-                // seam (SubpixelCameraBase.GetAdjustedViewportPosition).
-                float2 windowSize = 1.0 - 2.0 * _EdgeMargin * _MainTex_TexelSize.xy;
-                float2 adjustedUv = (varyings.uv - 0.5) / _ZoomLevel * windowSize + 0.5 + _SubPixelOffset.xy;
-                // The box is the clean inner window the screen reads: the margin
-                // stripped off every edge. The snap runs inside it, so its scale is
-                // the window's texels over the screen's pixels and its phase rides
-                // the window corner.
-                float4 box = float4(_EdgeMargin * _MainTex_TexelSize.xy, windowSize);
+                float2 adjustedUv = ((varyings.uv - 0.5) / _ZoomLevel + 0.5);
+                // The atlased toggle carries the viewport UV into the selected atlas
+                // cell with the refactored AtlasUV, then the original snap-and-ramp
+                // answers the atlas UV. The world viewport keeps the toggle off and
+                // samples its own render texture directly.
+#if defined(_ATLASED)
+                // The atlased path reads through the box variant: the cell rect is the box,
+                // so the snap scale and phase anchor to the cell corner the way the old
+                // uv rect anchored them. Sampling in absolute atlas coordinates instead
+                // left a constant fractional phase at the cell origin, and every pixel
+                // center landed inside the blend ramp: a slight blur over the whole cell.
+                // The slide shifts the box origin, so the read window travels continuously
+                // across the strip row while the ramp stays phase-aligned.
+                float2 cellSize = float2(1.0, 1.0) / _AtlasSizeRange.xy;
+                float2 cellOrigin = AtlasUV(float2(0.0, 0.0), _AtlasSizeRange);
+                // The cell's texels stay square on screen: the read window crops to the
+                // screen's aspect inside the cell, the way the old uv rect did. A cell
+                // stretched into a quad of a different aspect turns its texels into
+                // rectangles, and the snap bleeds one extra pixel along the long axes.
+                float screenAspect = _ScreenParams.x / _ScreenParams.y;
+                float cropW = min(1.0, _AtlasCellAspect / screenAspect);
+                float cropH = min(1.0, screenAspect / _AtlasCellAspect);
+                float2 cropOrigin = float2(
+                    cellOrigin.x + _AtlasSlide.x * cellSize.x + cellSize.x * (1.0 - cropW) * 0.5,
+                    cellOrigin.y + cellSize.y * (1.0 - cropH) * 0.5);
+                float4 cellBox = float4(cropOrigin.x, cropOrigin.y, cellSize.x * cropW, cellSize.y * cropH);
+                float2 windowUv = cellBox.xy + adjustedUv * cellBox.zw;
+                float2 sampledUv = BilinearPointSamplingBox(windowUv, cellBox, _MainTex_TexelSize);
+#else
+                float2 sampledUv = BilinearPointSampling(adjustedUv, _MainTex_TexelSize);
+#endif
                 half4 originalColor = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex,
-                    BilinearPointSamplingUV(adjustedUv, box, _MainTex_TexelSize), ddx(adjustedUv), ddy(adjustedUv));
+                    sampledUv, ddx(adjustedUv), ddy(adjustedUv));
+                originalColor *= varyings.color;
                 
                 #if defined(_ALPHA_CUTOUT)
                     clip(originalColor.a - _Cutoff);
@@ -129,9 +154,9 @@ Shader "PixelEngineSubpixelViewport"
                     half3 paletteColor = SAMPLE_TEXTURE2D(_Palette, sampler_Palette, paletteUv).rgb;
 
                     #if defined(_QUANTIZE_SPACE_CIELAB)
-                    float dist = distance(originalColor.rgb, RGBToLab(paletteColor));
+                    float dist = distance(originalColor, RGBToLab(paletteColor));
                     #else
-                    float dist = distance(originalColor.rgb, paletteColor);
+                    float dist = distance(originalColor, paletteColor);
                     #endif
 
                     if (dist < minDistance)
