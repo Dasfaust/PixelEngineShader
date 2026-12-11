@@ -18,4 +18,6 @@ A URP Forward+/SRP Batcher/DOTS instancing compatible PBR-esque toon shader made
 
 ## Starfield bake
 
-`PixelEngineStarfieldBake` uses a stepped ionization rim for the yaw strip. The same stepped weight controls the rim's density boost and color tint. The nadir image keeps a smooth rim. Debug view `8` shows the stepped weight before compositing.
+`PixelEngineStarfieldBake` uses a stepped ionization rim for the yaw strip. The same stepped weight controls the rim's density boost and color tint. Debug view `8` shows that weight before compositing.
+
+The yaw strip uses a wrapped fold field to break up its outer skirt and fade low-density gas while retaining brighter strands. The fold field bends the existing detail samples. Debug view `9` shows the raw fold weight. The nadir image keeps a smooth rim and does not use the fold field.

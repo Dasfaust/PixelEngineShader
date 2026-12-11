@@ -127,7 +127,7 @@ Shader "PixelEngine/Starfield Bake"
         [Header(Output)]
         _Exposure("Exposure", Range(0, 4)) = 1
         _PaletteBands("Posterize output (0 = off)", Range(0, 64)) = 0
-        _DebugView("Debug view (0 = the picture)", Range(0, 8)) = 0
+        _DebugView("Debug view (0 = the picture)", Range(0, 9)) = 0
     }
 
     SubShader
@@ -578,6 +578,40 @@ Shader "PixelEngine/Starfield Bake"
                 float bandMask = saturate(1.0 - abs(bandAcross) / max(bandWidth, 1.0));
                 bandMask = bandMask * bandMask * (3.0 - 2.0 * bandMask);
 
+                // BG13b strip shape: a broad, low-frequency fold field shapes the band's gas into a
+                // few folds with long dark gaps and strands that follow the strip. The field reads
+                // periodic coordinates along the strip and across the spine's curved center line,
+                // with integer lattice counts, so features run several times longer along the strip
+                // than across it and the strip's right edge still sits beside its left. A second
+                // octave at twice the counts breaks the even rhythm. The seed shifts both octaves'
+                // hash salts, so each seed lays its own folds instead of every seed carving the same
+                // gaps. The gate reads the field in two tiers. A narrow smoothstep near the field's
+                // low tail carves a few long dark openings, and a gentle tier over the rest keeps a
+                // floor at 0.78, so a quiet stretch dims a little. The gate never scales the
+                // density itself: a uniform density scale drops whole steps of the density band
+                // quantization and drags bright gas down the ramp into flat brown, so the gate
+                // fades the finished gas toward the sky instead, which changes the picture only
+                // where the field runs low and leaves the passing gas's plateaus exactly as they
+                // were. The field opens the skirt and
+                // fades the gas — the two contributions that painted the flat brown base — and
+                // bends the detail sample so the existing filaments follow the folds instead of
+                // adding a new fine octave. The band mask and the density themselves stay
+                // untouched, so the cavity rim's gas
+                // gate, the dust lane, the veil thinning, and the star cut all read the same mask
+                // they always did. The nadir pass takes no strip shape: the gate drops to zero
+                // there and the top-down cell keeps its smooth haze.
+                float stripGate = step(0.001, _StarStrength);
+                float2 foldCount = max(round(_FieldDims.xy * float2(0.0014, 0.012)), float2(2.0, 2.0));
+                float2 foldUv = float2(field.x, across) * (foldCount / _FieldDims.xy);
+                int foldSalt = 81 + _Seed * 13;
+                float foldMass = 0.62 * ValueNoise(foldUv + float2(5.3, 2.9), foldCount, foldSalt)
+                    + 0.38 * ValueNoise(foldUv * 2.0 + float2(11.1, 7.7), max(foldCount * 2.0, 2.0), foldSalt + 1);
+                float foldCarve = smoothstep(0.44, 0.56, foldMass);
+                float foldQuiet = 0.78 + 0.22 * smoothstep(0.58, 0.92, foldMass);
+                float stripShape = foldCarve * foldQuiet;
+                float stripShapeGate = lerp(1.0, stripShape, stripGate);
+                float stripDebug = foldMass;
+
                 // The ramp the nebula color walks: eight palette stops, dense edge to bright core.
                 float3 ramp[8];
                 ramp[0] = _NebulaRamp0.rgb;
@@ -594,6 +628,10 @@ Shader "PixelEngine/Starfield Bake"
                 // A picture read called the band edges too contrast-y against the sky.
                 float skirt = saturate(1.0 - abs(bandAcross) / max(bandWidth * 2.6, 1.0));
                 skirt = skirt * skirt * (3.0 - 2.0 * skirt);
+                // The strip shape opens the skirt where the fold field runs low, so the wide edge
+                // color breaks into the same gaps as the gas instead of drawing one continuous
+                // brown strip behind it.
+                skirt *= lerp(1.0, stripShapeGate, 0.85);
                 color = lerp(color, ramp[0], Bands(skirt * _EdgeBlend, 2.0));
 
                 // BG11c-2: the secondary veil covers the whole strip like the band's own gas at
@@ -653,7 +691,11 @@ Shader "PixelEngine/Starfield Bake"
                 float3 veilTint = _DeepTop.rgb * veilGain;
                 color = lerp(color, veilTint, step(0.5, veilBand) * (0.16 + 0.10 * veilBand));
 
-                float detail = RidgedFBM(centered + warp, _NebulaScale, _NebulaRidgeMix);
+                // The detail follows the fold field: the sample shifts across the band with the
+                // fold mass, so the ridged filaments bend along the folds instead of tracing their
+                // own independent contours over the shaped base.
+                float2 foldBend = float2(0.0, (foldMass - 0.5) * 24.0) * stripGate;
+                float detail = RidgedFBM(centered + warp + foldBend, _NebulaScale, _NebulaRidgeMix);
                 detail = saturate((detail - _NebulaFloor) * _NebulaContrast);
 
                 // The lane is a ridge in a warped ridged field carved out of the density where the
@@ -820,7 +862,23 @@ Shader "PixelEngine/Starfield Bake"
                 // faint band color where the stepped tone has not landed yet, weighted to the
                 // edge, so the boundary fades into the sky instead of cutting on a plateau ring.
                 float edgeFeather = saturate(density) * edgeProx * 0.32;
-                color = lerp(color, nebula, saturate(tone * _NebulaCover * 1.4 + edgeFeather * (1.0 - tone * _NebulaCover * 1.4)));
+                // The strip shape fades the finished gas toward the sky where the fold field runs
+                // low, so the carved openings and the quiet stretches open through the brown base
+                // without re-stepping the density's bands anywhere. The fade depth grows only as
+                // the gate drops below one, and the density protects the gas: a smoothstep over
+                // the low half of the density span fades the weight from the full depth down to a
+                // small floor, so the flat low-density base and the skirt open all the way while
+                // mid-density filaments and the bright core keep most of their authored blend even
+                // inside a carved stretch. A linear falloff thinned the mid-density filaments
+                // about as much as the base, which dimmed blue strands over an unchanged brown
+                // field; the smooth floor at 0.15 keeps the middle of the density range alive and
+                // leaves a gap opening the base instead of deleting the band.
+                float nebulaBlend = saturate(tone * _NebulaCover * 1.4
+                    + edgeFeather * (1.0 - tone * _NebulaCover * 1.4));
+                float densityProtect = smoothstep(0.15, 0.55, saturate(density));
+                float stripFade = (1.0 - stripShapeGate)
+                    * (1.0 - 0.85 * densityProtect) * stripGate;
+                color = lerp(color, nebula, nebulaBlend * (1.0 - stripFade));
                 // The compressed wall tips warm: the stepped rim level leans the band's own color
                 // toward the pocket's ionization tint, so the shock cliff reads warm where the gas
                 // compresses without drawing a separate ring over the nebula. The tint reads the
@@ -981,8 +1039,9 @@ Shader "PixelEngine/Starfield Bake"
                 // own stages instead of guessing at them: 1 the gradient tone, 2 the band mask, 3
                 // the density, 4 the coverage tone, 5 the star sum, 6 the deep-space color before
                 // the nebula and the dust touch it, 7 the veil's quantized plateau weight, and
-                // 8 the stepped rim level the density boost and the rim tint draw on. Zero
-                // answers the picture whole.
+                // 8 the stepped rim level the density boost and the rim tint draw on, and 9 the
+                // strip's raw fold mass before the carve and quiet tiers, dark where the field runs
+                // low. Zero answers the picture whole.
                 if (_DebugView > 0.5)
                 {
                     float3 view = float3(0.0, 0.0, 0.0);
@@ -994,6 +1053,7 @@ Shader "PixelEngine/Starfield Bake"
                     else if (_DebugView < 6.5) { view = deepColor; }
                     else if (_DebugView < 7.5) { view = float3(veil, veil, veil); }
                     else if (_DebugView < 8.5) { view = float3(rimLevel, rimLevel, rimLevel); }
+                    else { view = float3(stripDebug, stripDebug, stripDebug); }
                     return float4(view, 1.0);
                 }
 
