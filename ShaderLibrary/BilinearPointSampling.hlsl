@@ -18,17 +18,20 @@ float2 BilinearPointSamplingBox(float2 uv, float4 box, float4 texelSize)
 {
     float2 boxTexels = box.zw * texelSize.zw;
     float2 boxUV = (uv - box.xy) / box.zw;
-    // The texels-per-pixel ratio decides: below one, a texel is larger than a
-    // pixel and the ramp bridges the sub-texel edge so magnification stays
-    // smooth; at or above one, a pixel covers whole texels and the ramp would
-    // blend texels it should snap, ghosting every star, so the snap goes hard.
+    // The snap-and-ramp contract: at a whole-texel ratio (a whole number of
+    // screen pixels per texel) the snap goes hard and every texel lands whole;
+    // at a fractional ratio the ramp's approximation answers, so the zoom
+    // stays smooth. The switch at the whole ratios is seamless because the
+    // ramp's approximation is exact there. Aligning the read window's origin
+    // instead does not work: the box mapping's half-texel shift still wakes
+    // the ramp at whole ratios, measured as graded blocks beside every star.
     float2 texelsPerPixel = fwidth(uv) * texelSize.zw;
+    float2 pixelsPerTexel = float2(1.0, 1.0) / texelsPerPixel;
+    float2 crisp = step(abs(pixelsPerTexel - floor(pixelsPerTexel + 0.5)), 0.02);
     float2 boxSize = clamp(texelsPerPixel, 1e-5, 1);
     float2 tx = boxUV * boxTexels - 0.5 * boxSize;
     float2 ramp = smoothstep(1 - boxSize, 1, frac(tx));
-    float2 txOffset = float2(
-        texelsPerPixel.x < 1.0 ? ramp.x : 0.0,
-        texelsPerPixel.y < 1.0 ? ramp.y : 0.0);
+    float2 txOffset = ramp * (1.0 - crisp);
     return box.xy + (floor(tx) + 0.5 + txOffset) / boxTexels * box.zw;
 }
 

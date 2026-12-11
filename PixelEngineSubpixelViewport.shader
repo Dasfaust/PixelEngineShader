@@ -10,6 +10,7 @@ Shader "PixelEngineSubpixelViewport"
         [Toggle(_ATLASED)] _Atlased("Sample an Atlas Cell", float) = 0
         _AtlasSizeRange("Atlas Grid (x columns, y rows, z cell, w total)", vector) = (8, 2, 0, 16)
         _AtlasSlide("Atlas Slide (x fraction of a cell)", vector) = (0, 0, 0, 0)
+        _AtlasCellAspect("Atlas Cell Aspect (texels wide over texels tall)", float) = 1.7777778
 
         [Header(Color Options)]
         [NoScaleOffset] _Palette("Color Palette", 2D) = "white" { }
@@ -67,6 +68,7 @@ Shader "PixelEngineSubpixelViewport"
                 float4 _SubPixelOffset;
                 float4 _AtlasSizeRange;
                 float4 _AtlasSlide;
+                float _AtlasCellAspect;
                 float _Cutoff;
             CBUFFER_END
 
@@ -110,7 +112,17 @@ Shader "PixelEngineSubpixelViewport"
                 // across the strip row while the ramp stays phase-aligned.
                 float2 cellSize = float2(1.0, 1.0) / _AtlasSizeRange.xy;
                 float2 cellOrigin = AtlasUV(float2(0.0, 0.0), _AtlasSizeRange);
-                float4 cellBox = float4(cellOrigin.x + _AtlasSlide.x * cellSize.x, cellOrigin.y, cellSize.x, cellSize.y);
+                // The cell's texels stay square on screen: the read window crops to the
+                // screen's aspect inside the cell, the way the old uv rect did. A cell
+                // stretched into a quad of a different aspect turns its texels into
+                // rectangles, and the snap bleeds one extra pixel along the long axes.
+                float screenAspect = _ScreenParams.x / _ScreenParams.y;
+                float cropW = min(1.0, _AtlasCellAspect / screenAspect);
+                float cropH = min(1.0, screenAspect / _AtlasCellAspect);
+                float2 cropOrigin = float2(
+                    cellOrigin.x + _AtlasSlide.x * cellSize.x + cellSize.x * (1.0 - cropW) * 0.5,
+                    cellOrigin.y + cellSize.y * (1.0 - cropH) * 0.5);
+                float4 cellBox = float4(cropOrigin.x, cropOrigin.y, cellSize.x * cropW, cellSize.y * cropH);
                 float2 windowUv = cellBox.xy + adjustedUv * cellBox.zw;
                 float2 sampledUv = BilinearPointSamplingBox(windowUv, cellBox, _MainTex_TexelSize);
 #else
