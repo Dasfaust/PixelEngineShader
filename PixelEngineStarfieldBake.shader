@@ -411,11 +411,51 @@ Shader "PixelEngine/Starfield Bake"
                         float p3 = 0.10 * _StarSizeMix;
                         float p2 = 0.25 * _StarSizeMix;
                         int kind = sizeRoll < p3 ? 2 : (sizeRoll < p2 + p3 ? 1 : 0);
+                        float heroRoll = Hash01(lattice, salt + 29);
 
-                        // Heroes ride a second per-star roll, so they spread over the strip instead
-                        // of clustering, and a third roll picks which of the three hero shapes a
+                        // Large stars never sit beside each other: a cell that rolls a large or
+                        // hero shape demotes to a single pixel when any of its eight neighbour
+                        // cells holds a large star, so every big star reads alone, the skip
+                        // treatment the stratified galaxy azimuths already carry.
+                        float heroFrac = _HeroFraction * _StarSizeMix;
+                        if (kind > 0 || heroRoll < heroFrac)
+                        {
+                            bool neighbourLarge = false;
+                            for (int ny = -1; ny <= 1; ++ny)
+                            {
+                                for (int nx = -1; nx <= 1; ++nx)
+                                {
+                                    if (nx == 0 && ny == 0)
+                                    {
+                                        continue;
+                                    }
+                                    int2 nl = WrapLattice(lattice + int2(nx, ny), count);
+                                    if (step(1.0 - present, Hash01(nl, salt + sub * 17)) < 0.5)
+                                    {
+                                        continue;
+                                    }
+                                    if (Hash01(nl, salt + 3) < p2 + p3 || Hash01(nl, salt + 29) < heroFrac)
+                                    {
+                                        neighbourLarge = true;
+                                        break;
+                                    }
+                                }
+                                if (neighbourLarge)
+                                {
+                                    break;
+                                }
+                            }
+                            if (neighbourLarge)
+                            {
+                                kind = 0;
+                                heroRoll = 0.0;
+                            }
+                        }
+
+                        // Heroes ride the second roll, so they spread over the strip instead of
+                        // clustering, and a third roll picks which of the three hero shapes a
                         // hero wears.
-                        float hero = step(1.0 - _HeroFraction * _StarSizeMix, Hash01(lattice, salt + 29));
+                        float hero = step(1.0 - heroFrac, heroRoll);
                         kind = (int)lerp((float)kind, 3.0 + floor(Hash01(lattice, salt + 31) * 3.0), hero);
                         kind = min(kind, 5);
 

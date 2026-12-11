@@ -2,37 +2,49 @@
 #define PIXEL_ENGINE_BILINEAR_POINT_SAMPLING_INCLUDED
 
 // https://www.youtube.com/watch?v=d6tp43wZqps
-//
-// The original snap-and-ramp, run inside a box: the uv region the screen reads.
-// The box carries the two numbers the snap needs and the full texture cannot
-// give. Its scale is the region's texels over the screen's pixels, uniform
-// across the screen, so the snap window does not wobble per quad. Its phase is
-// anchored to the region corner, so the texel grid rides the picture the screen
-// reads instead of the texture grid a fractional region offset slides across.
-//
-// Inside the box the ramp behaves as it always did: at an integer magnification
-// every pixel center lands at frac zero or at the window edge, so the
-// smoothstep answers zero or one and each pixel snaps whole to a texel center.
-// Under motion and under minification the mapping stays continuous, so nothing
-// pops, creeps, or shimmers.
-float2 BilinearPointSamplingUV(float2 uv, float4 box, float4 texelSize)
+float2 BilinearPointSampling(float2 uv, float4 texelSize)
 {
-    // The box in texels: its uv size over the texture's texel size.
-    float2 boxTexels = box.zw * texelSize.zw;
-
-    // The sample position inside the box, in texels, shifted by half the
-    // texel footprint so an integer magnification lands the pixel centers on
-    // texel centers or on the window edge.
-    float2 boxUV = (uv - box.xy) / box.zw;
     float2 boxSize = clamp(fwidth(uv) * texelSize.zw, 1e-5, 1);
-    float2 tx = boxUV * boxTexels - 0.5 * boxSize;
-
-    // The ramp bridges the floor jump, so the mapping is continuous across a
-    // texel edge and under motion.
+    float2 tx = uv * texelSize.zw - 0.5 * boxSize;
     float2 txOffset = smoothstep(1 - boxSize, 1, frac(tx));
-    float2 sampled = (floor(tx) + 0.5 + txOffset) / boxTexels;
+    return (floor(tx) + 0.5 + txOffset) * texelSize.xy;
+}
 
-    return box.xy + sampled * box.zw;
+// The box variant: the same snap-and-ramp run inside the uv region the screen
+// reads. The region's corner anchors the ramp's phase, so the texel grid rides
+// the picture the screen reads instead of the absolute texture grid, whose
+// fractional origin would land every pixel center inside the blend ramp.
+float2 BilinearPointSamplingBox(float2 uv, float4 box, float4 texelSize)
+{
+    float2 boxTexels = box.zw * texelSize.zw;
+    float2 boxUV = (uv - box.xy) / box.zw;
+    // The texels-per-pixel ratio decides: below one, a texel is larger than a
+    // pixel and the ramp bridges the sub-texel edge so magnification stays
+    // smooth; at or above one, a pixel covers whole texels and the ramp would
+    // blend texels it should snap, ghosting every star, so the snap goes hard.
+    float2 texelsPerPixel = fwidth(uv) * texelSize.zw;
+    float2 boxSize = clamp(texelsPerPixel, 1e-5, 1);
+    float2 tx = boxUV * boxTexels - 0.5 * boxSize;
+    float2 ramp = smoothstep(1 - boxSize, 1, frac(tx));
+    float2 txOffset = float2(
+        texelsPerPixel.x < 1.0 ? ramp.x : 0.0,
+        texelsPerPixel.y < 1.0 ? ramp.y : 0.0);
+    return box.xy + (floor(tx) + 0.5 + txOffset) / boxTexels * box.zw;
+}
+
+// The engine's AtlasUV (ShaderLibrary/Common.hlsl) carries a sprite sheet tile
+// through tiling and offset. Adapted here for the background atlas: the grid
+// and the cell the screen reads arrive as material properties the driver
+// writes, and the unit viewport UV is scaled and offset into the selected
+// cell the way a tile is scaled and offset into a sheet.
+float2 AtlasUV(float2 uv, float4 sizeRange)
+{
+    float2 tileCount = float2(1, 1) / float2(sizeRange.x, sizeRange.y);
+    float currentIndex = sizeRange.z % (sizeRange.w + 1);
+    currentIndex = fmod(currentIndex, sizeRange.x * sizeRange.y);
+    float tileX = abs(currentIndex - sizeRange.x * floor(currentIndex * tileCount.x));
+    float tileY = abs(1 * sizeRange.y - (floor(currentIndex * tileCount.x) + 1));
+    return (uv + float2(tileX, tileY)) * tileCount;
 }
 
 #endif
