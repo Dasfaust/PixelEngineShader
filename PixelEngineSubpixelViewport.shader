@@ -99,25 +99,10 @@ Shader "PixelEngineSubpixelViewport"
 
             half4 frag(Varyings varyings) : SV_Target
             {
-                // The render texture carries a margin of _EdgeMargin texels on every
-                // edge: the camera renders a wider region and the screen maps the clean
-                // inner window. The atlased background reads the atlas, which carries no
-                // margin, so its window skips the margin math; the world viewport reads
-                // its own render texture and keeps it.
-                float2 windowSize = 1.0 - 2.0 * _EdgeMargin * _MainTex_TexelSize.xy;
-                float2 adjustedUv = ((varyings.uv - 0.5) / _ZoomLevel * windowSize + 0.5) + _SubPixelOffset.xy;
-                // The atlased toggle carries the viewport UV into the selected atlas
-                // cell with the refactored AtlasUV, then the original snap-and-ramp
-                // answers the atlas UV. The world viewport keeps the toggle off and
-                // samples its own render texture directly.
 #if defined(_ATLASED)
-                // The atlased path reads through the box variant: the cell rect is the box,
-                // so the snap scale and phase anchor to the cell corner the way the old
-                // uv rect anchored them. Sampling in absolute atlas coordinates instead
-                // left a constant fractional phase at the cell origin, and every pixel
-                // center landed inside the blend ramp: a slight blur over the whole cell.
-                // The slide shifts the box origin, so the read window travels continuously
-                // across the strip row while the ramp stays phase-aligned.
+                // The atlas has no render margin or camera-snap offset. Move the read window
+                // with the slide and keep the sampler on the atlas's texel grid.
+                float2 adjustedUv = (varyings.uv - 0.5) / _ZoomLevel + 0.5;
                 float2 cellSize = float2(1.0, 1.0) / _AtlasSizeRange.xy;
                 float2 cellOrigin = AtlasUV(float2(0.0, 0.0), _AtlasSizeRange);
                 // The cell's texels stay square on screen: the read window crops to the
@@ -132,13 +117,14 @@ Shader "PixelEngineSubpixelViewport"
                     cellOrigin.y + cellSize.y * (1.0 - cropH) * 0.5);
                 float4 cellBox = float4(cropOrigin.x, cropOrigin.y, cellSize.x * cropW, cellSize.y * cropH);
                 float2 windowUv = cellBox.xy + adjustedUv * cellBox.zw;
-                float2 sampledUv = BilinearPointSamplingBox(windowUv, cellBox, _MainTex_TexelSize);
 #else
-                float4 box = float4(_EdgeMargin * _MainTex_TexelSize.xy, windowSize);
-                float2 sampledUv = BilinearPointSamplingBox(adjustedUv, box, _MainTex_TexelSize);
+                // Keep the rendered window in sync with SubpixelCameraBase.GetAdjustedViewportPosition.
+                float2 windowSize = 1.0 - 2.0 * _EdgeMargin * _MainTex_TexelSize.xy;
+                float2 windowUv = (varyings.uv - 0.5) / _ZoomLevel * windowSize + 0.5 + _SubPixelOffset.xy;
 #endif
+                float2 sampledUv = BilinearPointSampling(windowUv, _MainTex_TexelSize);
                 half4 originalColor = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex,
-                    sampledUv, ddx(adjustedUv), ddy(adjustedUv));
+                    sampledUv, ddx(windowUv), ddy(windowUv));
                 originalColor *= varyings.color;
                 
                 #if defined(_ALPHA_CUTOUT)
